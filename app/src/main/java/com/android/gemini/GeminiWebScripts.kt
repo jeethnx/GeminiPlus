@@ -92,21 +92,41 @@ internal object GeminiWebScripts {
                 return ret;
             };
 
-            window.addEventListener('popstate', notifyHistoryChanged);
-            window.addEventListener('hashchange', notifyHistoryChanged);
-            window.addEventListener('resize', function() { reportVisualState(true); });
-            window.addEventListener('transitionend', function() { reportVisualState(false); }, true);
-
-            var syncTimer = null;
-            function scheduleSync() {
-                if (syncTimer) return;
-                syncTimer = setTimeout(function() {
-                    syncTimer = null;
-                    reportVisualState(false);
-                }, 140);
+            function isEditingTarget(node) {
+                var el = node && node.nodeType === 1 ? node : (node ? node.parentElement : null);
+                return !!(el && el.closest && el.closest(
+                    'rich-textarea, input-area-v2, input, textarea, [contenteditable="true"]'
+                ));
             }
 
-            var observer = new MutationObserver(scheduleSync);
+            var syncTimer = null;
+            var pendingForce = false;
+            function scheduleSync(force) {
+                if (force) pendingForce = true;
+                if (syncTimer) return;
+                syncTimer = setTimeout(function() {
+                    var f = pendingForce;
+                    pendingForce = false;
+                    syncTimer = null;
+                    reportVisualState(f);
+                }, 150);
+            }
+
+            window.addEventListener('popstate', notifyHistoryChanged);
+            window.addEventListener('hashchange', notifyHistoryChanged);
+            window.addEventListener('resize', function() { scheduleSync(true); });
+            window.addEventListener('transitionend', function() { scheduleSync(false); }, true);
+
+            var observer = new MutationObserver(function(mutations) {
+                var hasNonEditorMutation = false;
+                for (var i = 0; i < mutations.length; i++) {
+                    if (!isEditingTarget(mutations[i].target)) {
+                        hasNonEditorMutation = true;
+                        break;
+                    }
+                }
+                if (hasNonEditorMutation) scheduleSync(false);
+            });
             observer.observe(document.documentElement, {
                 attributes: true,
                 attributeFilter: ['class', 'style', 'data-theme', 'theme', 'aria-hidden'],
@@ -255,8 +275,17 @@ internal object GeminiWebScripts {
             }, true);
 
             var sweepTimer = null;
-            var observer = new MutationObserver(function() {
-                if (sweepTimer) return;
+            var observer = new MutationObserver(function(mutations) {
+                var hasNonEditorMutation = false;
+                for (var i = 0; i < mutations.length; i++) {
+                    var t = mutations[i].target;
+                    var el = t && t.nodeType === 1 ? t : (t ? t.parentElement : null);
+                    if (!el || !el.closest || !el.closest('rich-textarea, input-area-v2, input, textarea, [contenteditable="true"]')) {
+                        hasNonEditorMutation = true;
+                        break;
+                    }
+                }
+                if (!hasNonEditorMutation || sweepTimer) return;
                 sweepTimer = setTimeout(function() {
                     sweepTimer = null;
                     sweepUpsells();
@@ -560,6 +589,12 @@ internal object GeminiWebScripts {
                 return null;
             }
 
+            function setStyleIfChanged(el, prop, val) {
+                if (el && el.style && el.style[prop] !== val) {
+                    el.style[prop] = val;
+                }
+            }
+
             function syncRefreshButtonLayout(btn, searchBtn, parent) {
                 var searchCs = window.getComputedStyle(searchBtn);
                 var iconEl = searchBtn.querySelector('mat-icon') || searchBtn.querySelector('svg') || searchBtn;
@@ -571,63 +606,63 @@ internal object GeminiWebScripts {
                 var rawH = Math.round(searchRect.height) || parseFloat(searchCs.height) || 48;
                 var btnH = Math.max(rawH, 40);
 
-                btn.style.color = iconColor;
-                btn.style.width = '38px';
-                btn.style.height = btnH + 'px';
-                btn.style.minWidth = '38px';
-                btn.style.marginTop = searchCs.marginTop;
-                btn.style.marginBottom = searchCs.marginBottom;
-                btn.style.alignSelf = 'center';
-                btn.style.verticalAlign = 'middle';
-                btn.style.marginRight = '8px';
+                setStyleIfChanged(btn, 'color', iconColor);
+                setStyleIfChanged(btn, 'width', '38px');
+                setStyleIfChanged(btn, 'height', btnH + 'px');
+                setStyleIfChanged(btn, 'minWidth', '38px');
+                setStyleIfChanged(btn, 'marginTop', searchCs.marginTop);
+                setStyleIfChanged(btn, 'marginBottom', searchCs.marginBottom);
+                setStyleIfChanged(btn, 'alignSelf', 'center');
+                setStyleIfChanged(btn, 'verticalAlign', 'middle');
+                setStyleIfChanged(btn, 'marginRight', '8px');
 
                 // Keep all 3 sidebar header icons (Refresh, Search, Close X) comfortably
                 // inside the 312px sidebar header with Search centered between Refresh and X.
-                searchBtn.style.width = '38px';
-                searchBtn.style.minWidth = '38px';
-                searchBtn.style.padding = '0';
-                searchBtn.style.marginLeft = '0px';
-                searchBtn.style.marginRight = '0px';
+                setStyleIfChanged(searchBtn, 'width', '38px');
+                setStyleIfChanged(searchBtn, 'minWidth', '38px');
+                setStyleIfChanged(searchBtn, 'padding', '0px');
+                setStyleIfChanged(searchBtn, 'marginLeft', '0px');
+                setStyleIfChanged(searchBtn, 'marginRight', '0px');
 
                 var closeBtn = parent.querySelector('button[aria-label*="Close" i], [data-test-id*="close"]');
                 if (!closeBtn && parent.parentElement) {
                     closeBtn = parent.parentElement.querySelector('button[aria-label*="Close" i], [data-test-id*="close"]');
                 }
                 if (closeBtn) {
-                    closeBtn.style.width = '38px';
-                    closeBtn.style.minWidth = '38px';
-                    closeBtn.style.padding = '0';
-                    closeBtn.style.marginRight = '0px';
+                    setStyleIfChanged(closeBtn, 'width', '38px');
+                    setStyleIfChanged(closeBtn, 'minWidth', '38px');
+                    setStyleIfChanged(closeBtn, 'padding', '0px');
+                    setStyleIfChanged(closeBtn, 'marginRight', '0px');
                     var sRectNow = searchBtn.getBoundingClientRect();
                     var cRectNow = closeBtn.getBoundingClientRect();
                     if (sRectNow.width > 0 && cRectNow.width > 0) {
                         var appliedLeft = parseFloat(closeBtn.style.marginLeft || '0') || 0;
                         var naturalGap = (cRectNow.left - sRectNow.right) - appliedLeft;
-                        closeBtn.style.marginLeft = Math.round(8 - naturalGap) + 'px';
+                        setStyleIfChanged(closeBtn, 'marginLeft', Math.round(8 - naturalGap) + 'px');
                     } else {
-                        closeBtn.style.marginLeft = '0px';
+                        setStyleIfChanged(closeBtn, 'marginLeft', '0px');
                     }
                 }
 
                 var headerRow = parent.closest('.toggle-search-container') || parent.parentElement;
                 if (headerRow) {
-                    headerRow.style.gap = '4px';
+                    setStyleIfChanged(headerRow, 'gap', '4px');
                     var titleGroup = headerRow.querySelector('.sparkle-and-text');
                     if (titleGroup) {
-                        titleGroup.style.minWidth = '0';
-                        titleGroup.style.flexShrink = '1';
+                        setStyleIfChanged(titleGroup, 'minWidth', '0px');
+                        setStyleIfChanged(titleGroup, 'flexShrink', '1');
                     }
                 }
 
                 var parentCs = window.getComputedStyle(parent);
                 if (parentCs.display.indexOf('flex') === -1) {
-                    parent.style.display = 'inline-flex';
-                    parent.style.alignItems = 'center';
+                    setStyleIfChanged(parent, 'display', 'inline-flex');
+                    setStyleIfChanged(parent, 'alignItems', 'center');
                 } else {
-                    parent.style.alignItems = 'center';
-                    parent.style.gap = '0px';
+                    setStyleIfChanged(parent, 'alignItems', 'center');
+                    setStyleIfChanged(parent, 'gap', '0px');
                     if (parentCs.justifyContent === 'space-between') {
-                        btn.style.marginLeft = 'auto';
+                        setStyleIfChanged(btn, 'marginLeft', 'auto');
                     }
                 }
             }
@@ -993,6 +1028,13 @@ internal object GeminiWebScripts {
             }
             window.__geminiPlusUiEnhancementsInstalled = true;
 
+            function isEditorElement(node) {
+                var el = node && node.nodeType === 1 ? node : (node ? node.parentElement : null);
+                return !!(el && el.closest && el.closest(
+                    'rich-textarea, input-area-v2, input, textarea, [contenteditable="true"]'
+                ));
+            }
+
             var timer = null;
             function scheduleEnhancements() {
                 if (timer) return;
@@ -1002,7 +1044,16 @@ internal object GeminiWebScripts {
                 }, 100);
             }
 
-            var observer = new MutationObserver(scheduleEnhancements);
+            var observer = new MutationObserver(function(mutations) {
+                var hasNonEditorMutation = false;
+                for (var i = 0; i < mutations.length; i++) {
+                    if (!isEditorElement(mutations[i].target)) {
+                        hasNonEditorMutation = true;
+                        break;
+                    }
+                }
+                if (hasNonEditorMutation) scheduleEnhancements();
+            });
             observer.observe(document.documentElement, {
                 childList: true,
                 subtree: true,
@@ -1010,7 +1061,8 @@ internal object GeminiWebScripts {
                 attributeFilter: ['class', 'style', 'aria-hidden']
             });
 
-            document.addEventListener('click', function() {
+            document.addEventListener('click', function(e) {
+                if (isEditorElement(e.target)) return;
                 setTimeout(runAllEnhancements, 80);
                 setTimeout(runAllEnhancements, 300);
                 setTimeout(runAllEnhancements, 700);
