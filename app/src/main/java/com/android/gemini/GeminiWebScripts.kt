@@ -1,0 +1,1027 @@
+package com.android.gemini
+
+internal object GeminiWebScripts {
+
+    /**
+     * Tracks SPA history changes (for swipe-back gesture navigation) and notifies Android
+     * whenever the page's visual state changes (navigation, theme toggle, sidebar open/close,
+     * modal/sheet transitions) so the upper and lower system bar frames stay matched in real time.
+     */
+    const val CORE_SYNC_SCRIPT: String = """
+        (function() {
+            if (!document.documentElement) return;
+            function parseOpaqueRgb(colorStr) {
+                if (!colorStr || colorStr === 'transparent') return null;
+                var m = colorStr.match(/rgba?\(\s*(\d+)\s*,\s*(\d+)\s*,\s*(\d+)(?:\s*,\s*([0-9.]+))?\s*\)/i);
+                if (!m) return null;
+                var alpha = m[4] !== undefined ? parseFloat(m[4]) : 1;
+                if (isNaN(alpha) || alpha < 0.75) return null;
+                return [parseInt(m[1], 10), parseInt(m[2], 10), parseInt(m[3], 10)];
+            }
+
+            function sampleEffectiveColorAt(x, y) {
+                var el = document.elementFromPoint(x, y);
+                while (el && el !== document) {
+                    var rgb = parseOpaqueRgb(window.getComputedStyle(el).backgroundColor);
+                    if (rgb) return rgb;
+                    el = el.parentElement;
+                }
+                var fallbacks = [
+                    document.querySelector('chat-app'),
+                    document.querySelector('bard-sidenav-container'),
+                    document.body,
+                    document.documentElement
+                ];
+                for (var i = 0; i < fallbacks.length; i++) {
+                    if (!fallbacks[i]) continue;
+                    var fRgb = parseOpaqueRgb(window.getComputedStyle(fallbacks[i]).backgroundColor);
+                    if (fRgb) return fRgb;
+                }
+                return null;
+            }
+
+            var lastEdgeSig = '';
+            function reportVisualState(force) {
+                if (!window.GeminiPlusBridge) return;
+                if (window.GeminiPlusBridge.onVisualStateChanged) {
+                    window.GeminiPlusBridge.onVisualStateChanged();
+                }
+                if (!window.GeminiPlusBridge.onEdgeColorsChanged) return;
+                var w = Math.max(window.innerWidth || 0, 1);
+                var h = Math.max(window.innerHeight || 0, 1);
+                var topRgb = sampleEffectiveColorAt(Math.floor(w * 0.5), 4) ||
+                    sampleEffectiveColorAt(Math.floor(w * 0.2), 4);
+                var bottomRgb = sampleEffectiveColorAt(Math.floor(w * 0.5), Math.max(h - 4, 0)) ||
+                    sampleEffectiveColorAt(Math.floor(w * 0.2), Math.max(h - 4, 0));
+                if (!topRgb && !bottomRgb) return;
+                topRgb = topRgb || bottomRgb;
+                bottomRgb = bottomRgb || topRgb;
+                var sig = topRgb.join(',') + '|' + bottomRgb.join(',');
+                if (!force && sig === lastEdgeSig) return;
+                lastEdgeSig = sig;
+                window.GeminiPlusBridge.onEdgeColorsChanged(
+                    topRgb[0], topRgb[1], topRgb[2],
+                    bottomRgb[0], bottomRgb[1], bottomRgb[2]
+                );
+            }
+
+            if (window.__geminiPlusCoreInstalled) {
+                reportVisualState(true);
+                return;
+            }
+            window.__geminiPlusCoreInstalled = true;
+
+            function notifyHistoryChanged() {
+                if (window.GeminiPlusBridge && window.GeminiPlusBridge.onHistoryChanged) {
+                    window.GeminiPlusBridge.onHistoryChanged();
+                }
+                setTimeout(function() { reportVisualState(true); }, 120);
+            }
+
+            var origPushState = history.pushState;
+            history.pushState = function() {
+                var ret = origPushState.apply(this, arguments);
+                notifyHistoryChanged();
+                return ret;
+            };
+
+            var origReplaceState = history.replaceState;
+            history.replaceState = function() {
+                var ret = origReplaceState.apply(this, arguments);
+                notifyHistoryChanged();
+                return ret;
+            };
+
+            window.addEventListener('popstate', notifyHistoryChanged);
+            window.addEventListener('hashchange', notifyHistoryChanged);
+            window.addEventListener('resize', function() { reportVisualState(true); });
+            window.addEventListener('transitionend', function() { reportVisualState(false); }, true);
+
+            var syncTimer = null;
+            function scheduleSync() {
+                if (syncTimer) return;
+                syncTimer = setTimeout(function() {
+                    syncTimer = null;
+                    reportVisualState(false);
+                }, 140);
+            }
+
+            var observer = new MutationObserver(scheduleSync);
+            observer.observe(document.documentElement, {
+                attributes: true,
+                attributeFilter: ['class', 'style', 'data-theme', 'theme', 'aria-hidden'],
+                childList: true,
+                subtree: true
+            });
+
+            reportVisualState(true);
+            setTimeout(function() { reportVisualState(true); }, 350);
+            setTimeout(function() { reportVisualState(true); }, 1000);
+        })();
+    """
+
+    /**
+     * Suppresses "Get the Gemini app", "Download app", and "Open in app" buttons, banners,
+     * and popups on gemini.google.com without touching conversation messages.
+     */
+    const val SUPPRESS_APP_UPSELLS_SCRIPT: String = """
+        (function() {
+            if (!document.documentElement) return;
+            if (!document.getElementById('gemini-plus-upsell-guard')) {
+                var style = document.createElement('style');
+                style.id = 'gemini-plus-upsell-guard';
+                style.textContent = [
+                    'a[href*="play.google.com/store/apps"],',
+                    'a[href*="market://"],',
+                    'a[href*="app.goo.gl"],',
+                    'a[href*="gemini.google.com/download"],',
+                    'a[href*="g.co/gemini/app"],',
+                    'mobile-app-banner,',
+                    'app-download-banner,',
+                    'open-in-app-banner,',
+                    'smart-app-banner,',
+                    '[data-test-id*="app-download"],',
+                    '[data-test-id*="get-app"],',
+                    '[data-test-id*="open-in-app"],',
+                    '[class*="app-download-banner"],',
+                    '[class*="mobile-app-banner"],',
+                    '[class*="open-in-app-banner"],',
+                    '.gemini-plus-hidden { display: none !important; visibility: hidden !important; pointer-events: none !important; }'
+                ].join('\n');
+                (document.head || document.documentElement).appendChild(style);
+            }
+
+            if (window.__geminiPlusUpsellGuardInstalled) {
+                if (typeof window.__geminiPlusSweepUpsells === 'function') {
+                    window.__geminiPlusSweepUpsells();
+                }
+                return;
+            }
+            window.__geminiPlusUpsellGuardInstalled = true;
+
+            var upsellButtonRegex = /^(get|download|open|use|try|install|switch to|continue in)\s+(the\s+)?(gemini\s+)?app(\s+now)?$/i;
+            var upsellPhraseRegex = /(get the gemini app|download the gemini app|open in (the )?gemini app|continue in (the )?gemini app|use the gemini app|switch to the gemini app|better in the gemini app|get the app|download the app|open in app)/i;
+            var dismissButtonRegex = /^(continue (on|in) (the )?web|stay on (the )?web|use (the )?web|not now|no thanks|dismiss|maybe later|skip|close)$/i;
+
+            function isInsideConversation(el) {
+                return !!(el && el.closest && el.closest(
+                    'message-content, model-response, user-query, .markdown, .response-content, .conversation-container p, .conversation-container li, input-area-v2, rich-textarea'
+                ));
+            }
+
+            function isBlockedHref(href) {
+                if (!href) return false;
+                var h = href.toLowerCase();
+                return h.indexOf('play.google.com/store/apps') !== -1 ||
+                    h.indexOf('market://') === 0 ||
+                    h.indexOf('app.goo.gl') !== -1 ||
+                    h.indexOf('gemini.google.com/download') !== -1 ||
+                    h.indexOf('g.co/gemini/app') !== -1 ||
+                    (h.indexOf('intent://') === 0 && (h.indexOf('com.google.android.apps.bard') !== -1 || h.indexOf('com.android.vending') !== -1));
+            }
+
+            function hideEl(el) {
+                if (!el || el.classList.contains('gemini-plus-hidden')) return;
+                el.classList.add('gemini-plus-hidden');
+            }
+
+            function sweepUpsells() {
+                var dialogs = document.querySelectorAll(
+                    '[role="dialog"], [role="alertdialog"], mat-dialog-container, mat-bottom-sheet-container, .cdk-overlay-pane'
+                );
+                for (var d = 0; d < dialogs.length; d++) {
+                    var dialog = dialogs[d];
+                    if (dialog.classList.contains('gemini-plus-hidden')) continue;
+                    var dialogText = (dialog.innerText || '').trim();
+                    if (!dialogText || dialogText.length > 600) continue;
+                    if (!upsellPhraseRegex.test(dialogText)) continue;
+
+                    var buttons = dialog.querySelectorAll('button, a, [role="button"]');
+                    var dismissed = false;
+                    for (var b = 0; b < buttons.length; b++) {
+                        var btnText = (buttons[b].innerText || buttons[b].getAttribute('aria-label') || '').trim();
+                        if (dismissButtonRegex.test(btnText)) {
+                            buttons[b].click();
+                            dismissed = true;
+                            break;
+                        }
+                    }
+                    if (!dismissed) {
+                        var pane = dialog.closest('.cdk-overlay-pane') || dialog;
+                        hideEl(pane);
+                        var container = pane.closest('.cdk-overlay-container');
+                        if (container) {
+                            var backdrops = container.querySelectorAll('.cdk-overlay-backdrop');
+                            for (var k = 0; k < backdrops.length; k++) {
+                                hideEl(backdrops[k]);
+                            }
+                        }
+                        if (document.body) document.body.style.overflow = '';
+                        document.documentElement.style.overflow = '';
+                    }
+                }
+
+                var controls = document.querySelectorAll('a, button, [role="button"], [role="link"]');
+                for (var i = 0; i < controls.length; i++) {
+                    var el = controls[i];
+                    if (el.classList.contains('gemini-plus-hidden') || isInsideConversation(el)) continue;
+
+                    var href = el.getAttribute('href') || '';
+                    var label = (el.innerText || el.getAttribute('aria-label') || '').replace(/\s+/g, ' ').trim();
+
+                    if (isBlockedHref(href) || upsellButtonRegex.test(label) || (label.length < 48 && upsellPhraseRegex.test(label))) {
+                        var banner = el.closest('[class*="banner"], [class*="upsell"], [class*="promo"], [role="banner"]');
+                        if (banner && !isInsideConversation(banner) && (banner.innerText || '').length < 220 && upsellPhraseRegex.test(banner.innerText || '')) {
+                            hideEl(banner);
+                        } else {
+                            hideEl(el);
+                        }
+                    }
+                }
+            }
+
+            window.__geminiPlusSweepUpsells = sweepUpsells;
+
+            document.addEventListener('click', function(e) {
+                var target = e.target && e.target.closest ? e.target.closest('a, button, [role="button"]') : null;
+                if (!target || isInsideConversation(target)) return;
+                var href = target.getAttribute('href') || '';
+                var label = (target.innerText || target.getAttribute('aria-label') || '').replace(/\s+/g, ' ').trim();
+                if (isBlockedHref(href) || upsellButtonRegex.test(label)) {
+                    e.preventDefault();
+                    e.stopPropagation();
+                    hideEl(target);
+                }
+            }, true);
+
+            var sweepTimer = null;
+            var observer = new MutationObserver(function() {
+                if (sweepTimer) return;
+                sweepTimer = setTimeout(function() {
+                    sweepTimer = null;
+                    sweepUpsells();
+                }, 120);
+            });
+            observer.observe(document.documentElement, { childList: true, subtree: true });
+
+            sweepUpsells();
+            setTimeout(sweepUpsells, 500);
+            setTimeout(sweepUpsells, 1500);
+        })();
+    """
+
+    /**
+     * Enhances Gemini web UI with Gemini+ branding & controls:
+     * 1. Places a native-styled Refresh button next to the Search icon in the sidebar header
+     *    matching the exact style & alignment of the close (X) and search buttons.
+     * 2. Adds a slim, non-bold "PLUS" in the same font next to the "Gemini" title.
+     * 3. Replaces the Gemini spark icon on every new chat greeting with the matching Gemini+
+     *    logo spark (4-color Gemini spark + thick, bold, pill-shaped white '+' under the blue tip).
+     */
+    const val GEMINI_PLUS_UI_ENHANCEMENTS_SCRIPT: String = """
+        (function() {
+            if (!document.documentElement) return;
+            if (!document.getElementById('gemini-plus-ui-style')) {
+                var style = document.createElement('style');
+                style.id = 'gemini-plus-ui-style';
+                style.textContent = [
+                    '#gemini-plus-refresh-btn {',
+                    '  display: inline-flex !important;',
+                    '  align-items: center !important;',
+                    '  justify-content: center !important;',
+                    '  border: none !important;',
+                    '  outline: none !important;',
+                    '  background: transparent !important;',
+                    '  border-radius: 50% !important;',
+                    '  padding: 0 !important;',
+                    '  cursor: pointer !important;',
+                    '  flex-shrink: 0 !important;',
+                    '  visibility: visible !important;',
+                    '  opacity: 1 !important;',
+                    '  -webkit-tap-highlight-color: transparent;',
+                    '  transition: background-color 150ms ease;',
+                    '}',
+                    '#gemini-plus-refresh-btn:active {',
+                    '  background-color: rgba(128, 128, 128, 0.20) !important;',
+                    '}',
+                    '#gemini-plus-refresh-btn svg {',
+                    '  width: 28px;',
+                    '  height: 28px;',
+                    '  display: block;',
+                    '  transition: transform 450ms ease;',
+                    '}',
+                    '#gemini-plus-refresh-btn.gp-spinning svg {',
+                    '  transform: rotate(360deg);',
+                    '}',
+                    '.gemini-plus-wordmark-badge {',
+                    '  font-family: inherit !important;',
+                    '  font-weight: 300 !important;',
+                    '  font-variation-settings: "wght" 300 !important;',
+                    '  font-size: 0.78em !important;',
+                    '  letter-spacing: 0.03em !important;',
+                    '  margin-left: 0 !important;',
+                    '  opacity: 0.88 !important;',
+                    '  line-height: 1 !important;',
+                    '  vertical-align: baseline !important;',
+                    '  display: inline-block !important;',
+                    '  pointer-events: none !important;',
+                    '  user-select: none !important;',
+                    '}',
+                    '.gemini-plus-greeting-mark {',
+                    '  display: inline-block !important;',
+                    '  vertical-align: middle !important;',
+                    '  flex-shrink: 0 !important;',
+                    '  pointer-events: none !important;',
+                    '}',
+                    '.gemini-plus-spark-hidden {',
+                    '  display: none !important;',
+                    '  visibility: hidden !important;',
+                    '}',
+                    '.gemini-plus-hide-before::before {',
+                    '  display: none !important;',
+                    '  content: none !important;',
+                    '  background-image: none !important;',
+                    '}'
+                ].join('\n');
+                (document.head || document.documentElement).appendChild(style);
+            }
+
+            var SVG_NS = 'http://www.w3.org/2000/svg';
+            function svgEl(tag, attrs, children) {
+                var el = document.createElementNS(SVG_NS, tag);
+                if (attrs) {
+                    for (var k in attrs) {
+                        if (Object.prototype.hasOwnProperty.call(attrs, k)) {
+                            el.setAttribute(k, String(attrs[k]));
+                        }
+                    }
+                }
+                if (children) {
+                    for (var i = 0; i < children.length; i++) {
+                        if (children[i]) el.appendChild(children[i]);
+                    }
+                }
+                return el;
+            }
+
+            function buildGeminiPlusLogoDataUri(sizePx, plusColor) {
+                var svgMarkup =
+                    '<svg xmlns="http://www.w3.org/2000/svg" viewBox="22 22 60 60" width="' + sizePx + '" height="' + sizePx + '">' +
+                      '<defs>' +
+                        '<clipPath id="gp_clip">' +
+                          '<path d="M48.68,26.90 Q49.50,24.10 50.32,26.90 C54.42,40.78 59.22,45.58 73.10,49.68 Q75.90,50.50 73.10,51.32 C59.22,55.42 54.42,60.22 50.32,74.10 Q49.50,76.90 48.68,74.10 C44.58,60.22 39.78,55.42 25.90,51.32 Q23.10,50.50 25.90,49.68 C39.78,45.58 44.58,40.78 48.68,26.90 Z"/>' +
+                        '</clipPath>' +
+                        '<linearGradient id="gp_blue" x1="30" y1="50.5" x2="75" y2="50.5" gradientUnits="userSpaceOnUse">' +
+                          '<stop offset="0%" stop-color="#4285F4"/>' +
+                          '<stop offset="100%" stop-color="#3186FF"/>' +
+                        '</linearGradient>' +
+                        '<radialGradient id="gp_red" cx="48.5" cy="28" r="26" gradientUnits="userSpaceOnUse">' +
+                          '<stop offset="0%" stop-color="#EA4335"/>' +
+                          '<stop offset="48%" stop-color="#EA4335"/>' +
+                          '<stop offset="100%" stop-color="#EA4335" stop-opacity="0"/>' +
+                        '</radialGradient>' +
+                        '<radialGradient id="gp_green" cx="48.5" cy="73" r="26" gradientUnits="userSpaceOnUse">' +
+                          '<stop offset="0%" stop-color="#34A853"/>' +
+                          '<stop offset="48%" stop-color="#34A853"/>' +
+                          '<stop offset="100%" stop-color="#34A853" stop-opacity="0"/>' +
+                        '</radialGradient>' +
+                        '<radialGradient id="gp_yellow" cx="26.5" cy="50.5" r="23.5" gradientUnits="userSpaceOnUse">' +
+                          '<stop offset="0%" stop-color="#FBBC04"/>' +
+                          '<stop offset="52%" stop-color="#FBBC04"/>' +
+                          '<stop offset="100%" stop-color="#FBBC04" stop-opacity="0"/>' +
+                        '</radialGradient>' +
+                      '</defs>' +
+                      '<g clip-path="url(#gp_clip)">' +
+                        '<rect x="20" y="20" width="60" height="60" fill="url(#gp_blue)"/>' +
+                        '<rect x="20" y="20" width="60" height="60" fill="url(#gp_red)"/>' +
+                        '<rect x="20" y="20" width="60" height="60" fill="url(#gp_green)"/>' +
+                        '<rect x="20" y="20" width="60" height="60" fill="url(#gp_yellow)"/>' +
+                      '</g>' +
+                      '<path fill="' + plusColor + '" d="M63.4,65.3 H75.6 A3.2,3.2 0 0,1 75.6,71.7 H63.4 A3.2,3.2 0 0,1 63.4,65.3 Z"/>' +
+                      '<path fill="' + plusColor + '" d="M66.3,62.4 A3.2,3.2 0 0,1 72.7,62.4 V74.6 A3.2,3.2 0 0,1 66.3,74.6 Z"/>' +
+                    '</svg>';
+                return 'data:image/svg+xml;charset=utf-8,' + encodeURIComponent(svgMarkup);
+            }
+
+            var uidCounter = 0;
+            function createInlineFallbackSvg(sizePx, plusColor) {
+                uidCounter += 1;
+                var uid = 'gp' + uidCounter;
+                // Resolve SVG url(#...) against current document URL so <base href> never breaks gradients/clipPath
+                var docBase = (window.location.href || '').split('#')[0];
+                var svg = svgEl('svg', {
+                    viewBox: '22 22 60 60',
+                    width: sizePx,
+                    height: sizePx,
+                    'aria-hidden': 'true'
+                }, [
+                    svgEl('defs', null, [
+                        svgEl('clipPath', { id: uid + '_clip' }, [
+                            svgEl('path', {
+                                d: 'M48.68,26.90 Q49.50,24.10 50.32,26.90 C54.42,40.78 59.22,45.58 73.10,49.68 Q75.90,50.50 73.10,51.32 C59.22,55.42 54.42,60.22 50.32,74.10 Q49.50,76.90 48.68,74.10 C44.58,60.22 39.78,55.42 25.90,51.32 Q23.10,50.50 25.90,49.68 C39.78,45.58 44.58,40.78 48.68,26.90 Z'
+                            })
+                        ]),
+                        svgEl('linearGradient', {
+                            id: uid + '_blue',
+                            x1: '30', y1: '50.5', x2: '75', y2: '50.5',
+                            gradientUnits: 'userSpaceOnUse'
+                        }, [
+                            svgEl('stop', { offset: '0%', 'stop-color': '#4285F4' }),
+                            svgEl('stop', { offset: '100%', 'stop-color': '#3186FF' })
+                        ]),
+                        svgEl('radialGradient', {
+                            id: uid + '_red',
+                            cx: '48.5', cy: '28', r: '26',
+                            gradientUnits: 'userSpaceOnUse'
+                        }, [
+                            svgEl('stop', { offset: '0%', 'stop-color': '#EA4335' }),
+                            svgEl('stop', { offset: '48%', 'stop-color': '#EA4335' }),
+                            svgEl('stop', { offset: '100%', 'stop-color': '#EA4335', 'stop-opacity': '0' })
+                        ]),
+                        svgEl('radialGradient', {
+                            id: uid + '_green',
+                            cx: '48.5', cy: '73', r: '26',
+                            gradientUnits: 'userSpaceOnUse'
+                        }, [
+                            svgEl('stop', { offset: '0%', 'stop-color': '#34A853' }),
+                            svgEl('stop', { offset: '48%', 'stop-color': '#34A853' }),
+                            svgEl('stop', { offset: '100%', 'stop-color': '#34A853', 'stop-opacity': '0' })
+                        ]),
+                        svgEl('radialGradient', {
+                            id: uid + '_yellow',
+                            cx: '26.5', cy: '50.5', r: '23.5',
+                            gradientUnits: 'userSpaceOnUse'
+                        }, [
+                            svgEl('stop', { offset: '0%', 'stop-color': '#FBBC04' }),
+                            svgEl('stop', { offset: '52%', 'stop-color': '#FBBC04' }),
+                            svgEl('stop', { offset: '100%', 'stop-color': '#FBBC04', 'stop-opacity': '0' })
+                        ])
+                    ]),
+                    svgEl('g', { 'clip-path': 'url(' + docBase + '#' + uid + '_clip)' }, [
+                        svgEl('rect', { x: '20', y: '20', width: '60', height: '60', fill: 'url(' + docBase + '#' + uid + '_blue)' }),
+                        svgEl('rect', { x: '20', y: '20', width: '60', height: '60', fill: 'url(' + docBase + '#' + uid + '_red)' }),
+                        svgEl('rect', { x: '20', y: '20', width: '60', height: '60', fill: 'url(' + docBase + '#' + uid + '_green)' }),
+                        svgEl('rect', { x: '20', y: '20', width: '60', height: '60', fill: 'url(' + docBase + '#' + uid + '_yellow)' })
+                    ]),
+                    svgEl('path', {
+                        'class': 'gp-plus-arm',
+                        fill: plusColor,
+                        d: 'M63.4,65.3 H75.6 A3.2,3.2 0 0,1 75.6,71.7 H63.4 A3.2,3.2 0 0,1 63.4,65.3 Z'
+                    }),
+                    svgEl('path', {
+                        'class': 'gp-plus-arm',
+                        fill: plusColor,
+                        d: 'M66.3,62.4 A3.2,3.2 0 0,1 72.7,62.4 V74.6 A3.2,3.2 0 0,1 66.3,74.6 Z'
+                    })
+                ]);
+                svg.style.display = 'block';
+                svg.style.width = '100%';
+                svg.style.height = '100%';
+                return svg;
+            }
+
+            function createGeminiPlusLogoSvg(sizePx, isLightTheme) {
+                var plusColor = isLightTheme ? '#1F1F1F' : '#FFFFFF';
+                var wrapper = document.createElement('span');
+                wrapper.className = 'gemini-plus-greeting-mark';
+                wrapper.setAttribute('data-gp-size', String(sizePx));
+                wrapper.setAttribute('data-gp-light', isLightTheme ? '1' : '0');
+                wrapper.style.width = sizePx + 'px';
+                wrapper.style.height = sizePx + 'px';
+
+                // Prefer data:image/svg+xml <img> (completely isolated from <base href> & page CSS),
+                // falling back to <base>-aware inline SVG if CSP blocks data: URLs.
+                var img = document.createElement('img');
+                img.alt = '';
+                img.setAttribute('aria-hidden', 'true');
+                img.style.display = 'block';
+                img.style.width = '100%';
+                img.style.height = '100%';
+                img.style.objectFit = 'contain';
+                img.src = buildGeminiPlusLogoDataUri(sizePx, plusColor);
+                img.addEventListener('error', function() {
+                    if (wrapper.getAttribute('data-gp-fallback') === '1') return;
+                    wrapper.setAttribute('data-gp-fallback', '1');
+                    img.style.display = 'none';
+                    wrapper.appendChild(createInlineFallbackSvg(sizePx, plusColor));
+                });
+                wrapper.appendChild(img);
+                return wrapper;
+            }
+
+            function isPageLightTheme() {
+                var el = document.querySelector('chat-app') || document.body || document.documentElement;
+                if (!el) return false;
+                var bg = window.getComputedStyle(el).backgroundColor || '';
+                var m = bg.match(/rgba?\(\s*(\d+)\s*,\s*(\d+)\s*,\s*(\d+)/i);
+                if (!m) return false;
+                var lum = (0.299 * parseInt(m[1], 10) + 0.587 * parseInt(m[2], 10) + 0.114 * parseInt(m[3], 10)) / 255;
+                return lum > 0.55;
+            }
+
+            function isTransparentColor(colorStr) {
+                if (!colorStr || colorStr === 'transparent') return true;
+                var m = colorStr.match(/rgba\(\s*\d+\s*,\s*\d+\s*,\s*\d+\s*,\s*([0-9.]+)\s*\)/i);
+                return !!(m && parseFloat(m[1]) < 0.15);
+            }
+
+            // 1. Sidebar Refresh button next to the Search icon
+            function findSidebarSearchButton() {
+                var navRoots = document.querySelectorAll(
+                    'bard-sidenav, mat-sidenav, side-navigation-content, [role="navigation"], nav, .sidenav-with-history-container'
+                );
+                for (var r = 0; r < navRoots.length; r++) {
+                    var root = navRoots[r];
+                    var direct = root.querySelector(
+                        'button[data-test-id*="search"], a[data-test-id*="search"], button[aria-label*="Search" i], [role="button"][aria-label*="Search" i]'
+                    );
+                    if (direct) return direct;
+
+                    var buttons = root.querySelectorAll('button, [role="button"]');
+                    for (var i = 0; i < buttons.length; i++) {
+                        var b = buttons[i];
+                        var rect = b.getBoundingClientRect();
+                        if (rect.top > 160) continue;
+                        var iconText = (b.innerText || '').trim().toLowerCase();
+                        var label = (b.getAttribute('aria-label') || '').toLowerCase();
+                        if (iconText === 'search' || label.indexOf('search') !== -1) {
+                            return b;
+                        }
+                    }
+                }
+                // Broad fallback: visible top-row search button anywhere in top 140px
+                var allButtons = document.querySelectorAll('button[aria-label*="Search" i], button[data-test-id*="search"]');
+                for (var j = 0; j < allButtons.length; j++) {
+                    var rect2 = allButtons[j].getBoundingClientRect();
+                    if (rect2.width > 0 && rect2.height > 0 && rect2.top >= 0 && rect2.top < 140) {
+                        return allButtons[j];
+                    }
+                }
+                return null;
+            }
+
+            function syncRefreshButtonLayout(btn, searchBtn, parent) {
+                var searchCs = window.getComputedStyle(searchBtn);
+                var iconEl = searchBtn.querySelector('mat-icon') || searchBtn.querySelector('svg') || searchBtn;
+                var iconColor = window.getComputedStyle(iconEl).color;
+                if (isTransparentColor(iconColor)) {
+                    iconColor = isPageLightTheme() ? '#444746' : '#E3E3E3';
+                }
+                var searchRect = searchBtn.getBoundingClientRect();
+                var rawH = Math.round(searchRect.height) || parseFloat(searchCs.height) || 48;
+                var btnH = Math.max(rawH, 40);
+
+                btn.style.color = iconColor;
+                btn.style.width = '38px';
+                btn.style.height = btnH + 'px';
+                btn.style.minWidth = '38px';
+                btn.style.marginTop = searchCs.marginTop;
+                btn.style.marginBottom = searchCs.marginBottom;
+                btn.style.alignSelf = 'center';
+                btn.style.verticalAlign = 'middle';
+                btn.style.marginRight = '8px';
+
+                // Keep all 3 sidebar header icons (Refresh, Search, Close X) comfortably
+                // inside the 312px sidebar header with Search centered between Refresh and X.
+                searchBtn.style.width = '38px';
+                searchBtn.style.minWidth = '38px';
+                searchBtn.style.padding = '0';
+                searchBtn.style.marginLeft = '0px';
+                searchBtn.style.marginRight = '0px';
+
+                var closeBtn = parent.querySelector('button[aria-label*="Close" i], [data-test-id*="close"]');
+                if (!closeBtn && parent.parentElement) {
+                    closeBtn = parent.parentElement.querySelector('button[aria-label*="Close" i], [data-test-id*="close"]');
+                }
+                if (closeBtn) {
+                    closeBtn.style.width = '38px';
+                    closeBtn.style.minWidth = '38px';
+                    closeBtn.style.padding = '0';
+                    closeBtn.style.marginRight = '0px';
+                    var sRectNow = searchBtn.getBoundingClientRect();
+                    var cRectNow = closeBtn.getBoundingClientRect();
+                    if (sRectNow.width > 0 && cRectNow.width > 0) {
+                        var appliedLeft = parseFloat(closeBtn.style.marginLeft || '0') || 0;
+                        var naturalGap = (cRectNow.left - sRectNow.right) - appliedLeft;
+                        closeBtn.style.marginLeft = Math.round(8 - naturalGap) + 'px';
+                    } else {
+                        closeBtn.style.marginLeft = '0px';
+                    }
+                }
+
+                var headerRow = parent.closest('.toggle-search-container') || parent.parentElement;
+                if (headerRow) {
+                    headerRow.style.gap = '4px';
+                    var titleGroup = headerRow.querySelector('.sparkle-and-text');
+                    if (titleGroup) {
+                        titleGroup.style.minWidth = '0';
+                        titleGroup.style.flexShrink = '1';
+                    }
+                }
+
+                var parentCs = window.getComputedStyle(parent);
+                if (parentCs.display.indexOf('flex') === -1) {
+                    parent.style.display = 'inline-flex';
+                    parent.style.alignItems = 'center';
+                } else {
+                    parent.style.alignItems = 'center';
+                    parent.style.gap = '0px';
+                    if (parentCs.justifyContent === 'space-between') {
+                        btn.style.marginLeft = 'auto';
+                    }
+                }
+            }
+
+            function ensureRefreshButton() {
+                var searchBtn = findSidebarSearchButton();
+                if (!searchBtn || !searchBtn.parentElement) return;
+                var parent = searchBtn.parentElement;
+
+                var existing = document.getElementById('gemini-plus-refresh-btn');
+                if (existing) {
+                    if (existing.parentElement !== parent) {
+                        parent.insertBefore(existing, searchBtn);
+                    }
+                    syncRefreshButtonLayout(existing, searchBtn, parent);
+                    return;
+                }
+
+                var btn = document.createElement('button');
+                btn.id = 'gemini-plus-refresh-btn';
+                btn.type = 'button';
+                btn.setAttribute('aria-label', 'Refresh');
+                btn.title = 'Refresh';
+                // Matches Luminous Symbols (28px, weight 260) height and thin stroke girth
+                btn.appendChild(
+                    svgEl('svg', {
+                        viewBox: '0 0 28 28',
+                        width: '28',
+                        height: '28',
+                        fill: 'none',
+                        stroke: 'currentColor',
+                        'stroke-width': '1.55',
+                        'stroke-linecap': 'round',
+                        'stroke-linejoin': 'round',
+                        'aria-hidden': 'true'
+                    }, [
+                        svgEl('path', {
+                            d: 'M 22.1 16.9 A 8.7 8.7 0 1 1 20.4 8.2'
+                        }),
+                        svgEl('path', {
+                            d: 'M 20.7 4.4 L 20.7 8.7 L 16.4 8.7'
+                        })
+                    ])
+                );
+
+                btn.addEventListener('click', function(e) {
+                    e.preventDefault();
+                    e.stopPropagation();
+                    btn.classList.remove('gp-spinning');
+                    void btn.offsetWidth;
+                    btn.classList.add('gp-spinning');
+                    setTimeout(function() {
+                        if (window.GeminiPlusBridge && window.GeminiPlusBridge.reloadPage) {
+                            window.GeminiPlusBridge.reloadPage();
+                        } else {
+                            window.location.reload();
+                        }
+                    }, 180);
+                });
+
+                parent.insertBefore(btn, searchBtn);
+                syncRefreshButtonLayout(btn, searchBtn, parent);
+            }
+
+            // 2. Slim non-bold "PLUS" joined directly to the "Gemini" title in the sidebar only ("GeminiPLUS")
+            function ensureGeminiPlusTitle() {
+                var navRoots = document.querySelectorAll(
+                    'bard-sidenav, mat-sidenav, side-navigation-content, .sidenav-with-history-container, [role="navigation"]'
+                );
+                for (var r = 0; r < navRoots.length; r++) {
+                    var candidates = navRoots[r].querySelectorAll('.gemini-sidenav-text, a span, span, div, h1');
+                    for (var i = 0; i < candidates.length; i++) {
+                        var el = candidates[i];
+                        if (el.querySelector('.gemini-plus-wordmark-badge')) continue;
+                        if (el.classList.contains('gemini-plus-wordmark-badge')) continue;
+
+                        var hasElementChildWithGemini = false;
+                        for (var c = 0; c < el.children.length; c++) {
+                            if ((el.children[c].innerText || '').trim() === 'Gemini') {
+                                hasElementChildWithGemini = true;
+                                break;
+                            }
+                        }
+                        if (hasElementChildWithGemini) continue;
+
+                        var txt = (el.innerText || '').trim();
+                        if (txt !== 'Gemini') continue;
+
+                        var cs = window.getComputedStyle(el);
+                        var fontSize = parseFloat(cs.fontSize) || 0;
+                        if (fontSize < 15) continue;
+
+                        // Trim leading/trailing whitespace inside text nodes so GeminiPLUS has no space
+                        for (var n = 0; n < el.childNodes.length; n++) {
+                            var node = el.childNodes[n];
+                            if (node.nodeType === 3 && node.nodeValue) {
+                                node.nodeValue = node.nodeValue.trim();
+                            }
+                        }
+
+                        el.style.whiteSpace = 'nowrap';
+                        el.style.overflow = 'visible';
+
+                        var badge = document.createElement('span');
+                        badge.className = 'gemini-plus-wordmark-badge';
+                        badge.textContent = 'PLUS';
+                        el.appendChild(badge);
+                    }
+                }
+            }
+
+            // 3. Replace the Gemini spark icon on every new chat greeting with the matching Gemini+ logo icon
+            function hasVisualSparkContent(el) {
+                var tag = (el.tagName || '').toLowerCase();
+                if (tag === 'svg' || tag === 'img' || tag === 'canvas' || tag === 'video' ||
+                    tag === 'lottie-animation' || tag === 'bard-avatar' || tag === 'bard-logo' ||
+                    tag === 'bard-sparkle' || tag === 'gemini-logo' || tag === 'mat-icon') {
+                    return true;
+                }
+                var cs = window.getComputedStyle(el);
+                if (cs.backgroundImage && cs.backgroundImage !== 'none') return true;
+                var beforeCs = window.getComputedStyle(el, '::before');
+                if (beforeCs && ((beforeCs.backgroundImage && beforeCs.backgroundImage !== 'none') ||
+                    (beforeCs.content && beforeCs.content.indexOf('url(') !== -1))) {
+                    return true;
+                }
+                var afterCs = window.getComputedStyle(el, '::after');
+                if (afterCs && ((afterCs.backgroundImage && afterCs.backgroundImage !== 'none') ||
+                    (afterCs.content && afterCs.content.indexOf('url(') !== -1))) {
+                    return true;
+                }
+                return false;
+            }
+
+            function findGreetingTextAnchor() {
+                var nodes = document.querySelectorAll('h1, h2, h3, p, span, div');
+                var primary = null;
+                var secondary = null;
+                for (var i = 0; i < nodes.length; i++) {
+                    var el = nodes[i];
+                    if (el.closest('bard-sidenav, mat-sidenav, side-navigation-content, message-content, model-response, user-query, input-area-v2, button, a, [role="dialog"], mat-menu-panel, .cdk-overlay-pane')) {
+                        continue;
+                    }
+                    var txt = (el.innerText || '').replace(/\s+/g, ' ').trim();
+                    if (!txt || txt.length > 48) continue;
+
+                    var rect = el.getBoundingClientRect();
+                    if (rect.width <= 0 || rect.height <= 0 || rect.top < 70 || rect.top > window.innerHeight * 0.7) {
+                        continue;
+                    }
+
+                    var isHiLine = /^(Hi|Hello|Hey|Welcome|Good\s+(morning|afternoon|evening))\b/i.test(txt);
+                    var isPromptLine = /^(Where should we start|What can I help|How can I help)/i.test(txt);
+                    if (!isHiLine && !isPromptLine) continue;
+
+                    var hasMatchingChild = false;
+                    for (var c = 0; c < el.children.length; c++) {
+                        var childTxt = (el.children[c].innerText || '').replace(/\s+/g, ' ').trim();
+                        if (childTxt === txt) {
+                            hasMatchingChild = true;
+                            break;
+                        }
+                    }
+                    if (hasMatchingChild) continue;
+
+                    if (isHiLine) {
+                        if (!primary || rect.width < primary.getBoundingClientRect().width) {
+                            primary = el;
+                        }
+                    } else if (!secondary) {
+                        secondary = el;
+                    }
+                }
+                return primary || secondary;
+            }
+
+            function collectDescendantsWithShadow(root, out) {
+                var list = root.querySelectorAll('*');
+                for (var i = 0; i < list.length; i++) {
+                    out.push(list[i]);
+                    if (list[i].shadowRoot) {
+                        collectDescendantsWithShadow(list[i].shadowRoot, out);
+                    }
+                }
+            }
+
+            function replaceSparkElement(target, lightTheme) {
+                var rect = target.getBoundingClientRect();
+                var baseSize = Math.max(rect.width, rect.height);
+                if (baseSize < 16 || baseSize > 76) baseSize = 28;
+                var sizePx = Math.round(baseSize * 1.15);
+                var replacement = createGeminiPlusLogoSvg(sizePx, lightTheme);
+                var cs = window.getComputedStyle(target);
+
+                var targetText = (target.innerText || '').trim();
+                if (targetText.length > 0) {
+                    target.setAttribute('data-gp-replaced', '1');
+                    target.classList.add('gemini-plus-hide-before');
+                    replacement.style.marginRight = '8px';
+                    target.insertBefore(replacement, target.firstChild);
+                } else {
+                    replacement.style.marginTop = cs.marginTop;
+                    replacement.style.marginBottom = cs.marginBottom;
+                    replacement.style.marginLeft = cs.marginLeft;
+                    replacement.style.marginRight = cs.marginRight;
+                    target.setAttribute('data-gp-replaced', '1');
+                    target.classList.add('gemini-plus-spark-hidden');
+                    if (target.parentNode) {
+                        target.parentNode.insertBefore(replacement, target);
+                    }
+                }
+            }
+
+            function syncExistingGreetingMarks(lightTheme) {
+                var plusColor = lightTheme ? '#1F1F1F' : '#FFFFFF';
+                var lightFlag = lightTheme ? '1' : '0';
+                var existingMarks = document.querySelectorAll('.gemini-plus-greeting-mark');
+                var hasVisibleMark = false;
+                for (var m = 0; m < existingMarks.length; m++) {
+                    var mark = existingMarks[m];
+                    var mRect = mark.getBoundingClientRect();
+                    if (mRect.width > 0 && mRect.height > 0) {
+                        hasVisibleMark = true;
+                        if (mark.getAttribute('data-gp-light') !== lightFlag) {
+                            mark.setAttribute('data-gp-light', lightFlag);
+                            var img = mark.querySelector('img');
+                            var sizePx = parseInt(mark.getAttribute('data-gp-size') || '40', 10) || 40;
+                            if (img && mark.getAttribute('data-gp-fallback') !== '1') {
+                                img.src = buildGeminiPlusLogoDataUri(sizePx, plusColor);
+                            }
+                            var arms = mark.querySelectorAll('.gp-plus-arm');
+                            for (var a = 0; a < arms.length; a++) {
+                                arms[a].setAttribute('fill', plusColor);
+                            }
+                        }
+                    }
+                }
+                return hasVisibleMark;
+            }
+
+            function enhanceNewChatGreetingSpark() {
+                var lightTheme = isPageLightTheme();
+                if (syncExistingGreetingMarks(lightTheme)) return;
+
+                // Direct match for Gemini mobile web's static greeting sparkle
+                var directSparkles = document.querySelectorAll(
+                    'img.lm-static-sparkle, .static-sparkle-container img, .lm-mobile-sparkle-and-text img'
+                );
+                for (var d = 0; d < directSparkles.length; d++) {
+                    var ds = directSparkles[d];
+                    if (ds.getAttribute('data-gp-replaced') === '1') continue;
+                    var dr = ds.getBoundingClientRect();
+                    if (dr.width > 0 && dr.height > 0) {
+                        replaceSparkElement(ds, lightTheme);
+                        return;
+                    }
+                }
+
+                var anchor = findGreetingTextAnchor();
+                if (anchor) {
+                    var gRect = anchor.getBoundingClientRect();
+                    var anchorBefore = window.getComputedStyle(anchor, '::before');
+                    if (anchor.getAttribute('data-gp-replaced') !== '1' && anchorBefore &&
+                        ((anchorBefore.backgroundImage && anchorBefore.backgroundImage !== 'none') ||
+                         (anchorBefore.content && anchorBefore.content.indexOf('url(') !== -1))) {
+                        replaceSparkElement(anchor, lightTheme);
+                        return;
+                    }
+
+                    var searchRoot = anchor.parentElement;
+                    for (var up = 0; up < 4 && searchRoot && searchRoot.parentElement; up++) {
+                        var parentTag = (searchRoot.parentElement.tagName || '').toLowerCase();
+                        if (parentTag === 'body' || parentTag === 'chat-app' || parentTag === 'bard-sidenav-container') {
+                            break;
+                        }
+                        searchRoot = searchRoot.parentElement;
+                    }
+
+                    if (searchRoot) {
+                        var all = [];
+                        collectDescendantsWithShadow(searchRoot, all);
+                        var bestMatch = null;
+                        var bestScore = -1;
+
+                        for (var i = 0; i < all.length; i++) {
+                            var el = all[i];
+                            if (el === anchor || el.contains(anchor)) continue;
+                            if (el.closest && el.closest('.gemini-plus-greeting-mark, button, a, [role="button"], mat-chip, bard-sidenav, mat-sidenav')) continue;
+                            if (el.getAttribute && el.getAttribute('data-gp-replaced') === '1') continue;
+
+                            var r = el.getBoundingClientRect();
+                            if (r.width < 14 || r.height < 14 || r.width > 76 || r.height > 76) continue;
+                            var aspect = r.width / r.height;
+                            if (aspect < 0.65 || aspect > 1.45) continue;
+
+                            var centerDy = Math.abs((r.top + r.bottom) / 2 - (gRect.top + gRect.bottom) / 2);
+                            var isLeftOfGreeting = r.right <= gRect.left + 20 && (gRect.left - r.right) <= 56 && centerDy <= 42;
+                            var isAboveGreeting = r.bottom <= gRect.top + 20 && (gRect.top - r.bottom) <= 56 && Math.abs(r.left - gRect.left) <= 84;
+                            if (!isLeftOfGreeting && !isAboveGreeting) continue;
+
+                            if (!hasVisualSparkContent(el)) continue;
+
+                            var tag = (el.tagName || '').toLowerCase();
+                            var score = 1;
+                            if (tag === 'svg' || tag === 'img' || tag === 'canvas') score = 4;
+                            else if (tag === 'lottie-animation' || tag === 'bard-avatar' || tag === 'bard-logo') score = 3;
+                            else if (el.children.length === 0) score = 2;
+                            if (isLeftOfGreeting) score += 2;
+
+                            if (score > bestScore) {
+                                bestScore = score;
+                                bestMatch = el;
+                            }
+                        }
+
+                        if (bestMatch) {
+                            replaceSparkElement(bestMatch, lightTheme);
+                            return;
+                        }
+                    }
+                }
+
+                var containers = document.querySelectorAll(
+                    'zero-state-v2, modular-zero-state, greeting, [class*="zero-state"], [class*="greeting"]'
+                );
+                for (var c = 0; c < containers.length; c++) {
+                    var cont = containers[c];
+                    var cRect = cont.getBoundingClientRect();
+                    if (cRect.width <= 0 || cRect.height <= 0) continue;
+
+                    var items = [];
+                    collectDescendantsWithShadow(cont, items);
+                    for (var k = 0; k < items.length; k++) {
+                        var item = items[k];
+                        if (item.closest && item.closest('.gemini-plus-greeting-mark, button, a, [role="button"], mat-chip, bard-sidenav, mat-sidenav')) continue;
+                        if (item.getAttribute && item.getAttribute('data-gp-replaced') === '1') continue;
+                        if ((item.innerText || '').trim().length > 0) continue;
+
+                        var ir = item.getBoundingClientRect();
+                        if (ir.width < 16 || ir.height < 16 || ir.width > 72 || ir.height > 72) continue;
+                        if (ir.top < 70 || ir.top > window.innerHeight * 0.65) continue;
+                        var iAspect = ir.width / ir.height;
+                        if (iAspect < 0.7 || iAspect > 1.4) continue;
+                        if (!hasVisualSparkContent(item)) continue;
+
+                        replaceSparkElement(item, lightTheme);
+                        return;
+                    }
+                }
+            }
+
+            function runAllEnhancements() {
+                try { ensureRefreshButton(); } catch (_) {}
+                try { ensureGeminiPlusTitle(); } catch (_) {}
+                try { enhanceNewChatGreetingSpark(); } catch (_) {}
+            }
+
+            window.__geminiPlusRunEnhancements = runAllEnhancements;
+
+            if (window.__geminiPlusUiEnhancementsInstalled) {
+                runAllEnhancements();
+                return;
+            }
+            window.__geminiPlusUiEnhancementsInstalled = true;
+
+            var timer = null;
+            function scheduleEnhancements() {
+                if (timer) return;
+                timer = setTimeout(function() {
+                    timer = null;
+                    runAllEnhancements();
+                }, 100);
+            }
+
+            var observer = new MutationObserver(scheduleEnhancements);
+            observer.observe(document.documentElement, {
+                childList: true,
+                subtree: true,
+                attributes: true,
+                attributeFilter: ['class', 'style', 'aria-hidden']
+            });
+
+            document.addEventListener('click', function() {
+                setTimeout(runAllEnhancements, 80);
+                setTimeout(runAllEnhancements, 300);
+                setTimeout(runAllEnhancements, 700);
+            }, true);
+            window.addEventListener('popstate', scheduleEnhancements);
+            window.addEventListener('transitionend', scheduleEnhancements, true);
+
+            runAllEnhancements();
+            setTimeout(runAllEnhancements, 350);
+            setTimeout(runAllEnhancements, 1000);
+            setTimeout(runAllEnhancements, 2000);
+        })();
+    """
+}
