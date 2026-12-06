@@ -1,0 +1,18 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <!-- Gemini spark -->
+    <path
+        android:fillColor="#FFFFFFFF"
+        android:pathData="M48.68,26.90 Q49.50,24.10 50.32,26.90 C54.42,40.78 59.22,45.58 73.10,49.68 Q75.90,50.50 73.10,51.32 C59.22,55.42 54.42,60.22 50.32,74.10 Q49.50,76.90 48.68,74.10 C44.58,60.22 39.78,55.42 25.90,51.32 Q23.10,50.50 25.90,49.68 C39.78,45.58 44.58,40.78 48.68,26.90 Z" />
+    <!-- Thick, bold, pill-shaped '+' underneath the right tip -->
+    <path
+        android:fillColor="#FFFFFFFF"
+        android:pathData="M63.4,65.3 H75.6 A3.2,3.2 0 0,1 75.6,71.7 H63.4 A3.2,3.2 0 0,1 63.4,65.3 Z" />
+    <path
+        android:fillColor="#FFFFFFFF"
+        android:pathData="M66.3,62.4 A3.2,3.2 0 0,1 72.7,62.4 V74.6 A3.2,3.2 0 0,1 66.3,74.6 Z" />
+</vector>
