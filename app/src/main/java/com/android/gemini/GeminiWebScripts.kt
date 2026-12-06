@@ -214,7 +214,7 @@ internal object GeminiWebScripts {
 
             function isInsideMenuOrNav(el) {
                 return !!(el && el.closest && el.closest(
-                    'bard-sidenav, mat-sidenav, side-navigation-content, [role="menu"], mat-menu-panel'
+                    'bard-sidenav, mat-sidenav, side-navigation-content, [role="menu"], [role="menuitem"], [role="listbox"], mat-menu-panel, .mat-mdc-menu-panel, mat-action-list, .mobile-settings-and-help-menu, [aria-label="Settings" i]'
                 ));
             }
 
@@ -236,11 +236,12 @@ internal object GeminiWebScripts {
 
             function isShortFeedbackContainer(el, text) {
                 if (!text || text.length > 260) return false;
-                if (/settings|privacy|activity|extensions|delete chat|share chat|sign in/i.test(text)) return false;
+                var tag = (el.tagName || '').toLowerCase();
+                if (tag === 'button' || tag === 'a') return false;
+                if (/settings|privacy|activity|extensions|delete chat|share chat|sign in|personal context|usage limits|gems|public links|theme/i.test(text)) return false;
                 var aria = (el.getAttribute && (el.getAttribute('aria-label') || '')) || '';
                 var cls = typeof el.className === 'string' ? el.className : '';
                 var testId = (el.getAttribute && (el.getAttribute('data-test-id') || '')) || '';
-                var tag = (el.tagName || '').toLowerCase();
                 var looksLikeFeedbackAttr = /feedback|survey|hats/i.test(aria + ' ' + cls + ' ' + testId + ' ' + tag);
                 return looksLikeFeedbackAttr && /feedback|survey|rate|satisfied|improve/i.test(text);
             }
@@ -283,13 +284,15 @@ internal object GeminiWebScripts {
 
             function sweepUpsells() {
                 var dialogs = document.querySelectorAll(
-                    '[role="dialog"], [role="alertdialog"], mat-dialog-container, mat-bottom-sheet-container, mat-snack-bar-container, simple-snack-bar, .cdk-overlay-pane, [role="complementary"], [role="banner"], [class*="survey"], [class*="feedback-banner"], [class*="feedback-popup"], [class*="feedback-prompt"], [data-test-id*="feedback"], [data-test-id*="survey"]'
+                    '[role="dialog"], [role="alertdialog"], mat-dialog-container, mat-bottom-sheet-container, mat-snack-bar-container, simple-snack-bar, .cdk-overlay-pane, [role="complementary"], [role="banner"], [class*="survey"], [class*="feedback-banner"], [class*="feedback-popup"], [class*="feedback-prompt"], [data-test-id*="feedback-banner"], [data-test-id*="feedback-prompt"], [data-test-id*="feedback-dialog"], [data-test-id*="survey"]'
                 );
                 for (var d = 0; d < dialogs.length; d++) {
                     var dialog = dialogs[d];
                     if (dialog.classList.contains('gemini-plus-hidden')) continue;
+                    if (dialog.matches && dialog.matches('button, a, [role="button"], [role="menuitem"]')) continue;
                     if (isInsideConversation(dialog) || isInsideMenuOrNav(dialog)) continue;
-                    if (dialog.querySelector && dialog.querySelector('[role="menu"], mat-menu-panel')) continue;
+                    if (dialog.getAttribute && /^settings$/i.test((dialog.getAttribute('aria-label') || '').trim())) continue;
+                    if (dialog.querySelector && dialog.querySelector('[role="menu"], [role="listbox"], mat-menu-panel, .mat-mdc-menu-panel, mat-action-list, .mobile-settings-and-help-menu, [aria-label="Settings" i]')) continue;
 
                     if (dialog.querySelector && dialog.querySelector('iframe[src*="hats.google"], iframe[src*="/hats/"], iframe[src*="feedback.googleusercontent.com"], iframe[src*="userfeedback"]')) {
                         hideEl(dialog.closest('.cdk-overlay-pane') || dialog);
@@ -329,7 +332,7 @@ internal object GeminiWebScripts {
 
             document.addEventListener('click', function(e) {
                 var target = e.target && e.target.closest ? e.target.closest('a, button, [role="button"]') : null;
-                if (!target || isInsideConversation(target)) return;
+                if (!target || target.id === 'gemini-plus-open-browser-btn' || isInsideConversation(target)) return;
                 var href = target.getAttribute('href') || '';
                 var label = (target.innerText || target.getAttribute('aria-label') || '').replace(/\s+/g, ' ').trim();
                 if (isBlockedHref(href) || upsellButtonRegex.test(label)) {
@@ -435,6 +438,47 @@ internal object GeminiWebScripts {
                     '  display: none !important;',
                     '  content: none !important;',
                     '  background-image: none !important;',
+                    '}',
+                    '.gemini-plus-hidden {',
+                    '  display: none !important;',
+                    '  visibility: hidden !important;',
+                    '  pointer-events: none !important;',
+                    '}',
+                    '#gemini-plus-open-browser-btn {',
+                    '  cursor: pointer !important;',
+                    '  -webkit-tap-highlight-color: transparent;',
+                    '}',
+                    '#gemini-plus-open-browser-btn .gem-button-content {',
+                    '  display: inline-flex;',
+                    '  align-items: center;',
+                    '  justify-content: center;',
+                    '  gap: 8px;',
+                    '}',
+                    '#gemini-plus-open-browser-btn .gp-open-browser-icon {',
+                    '  display: inline-flex !important;',
+                    '  align-items: center !important;',
+                    '  justify-content: center !important;',
+                    '  width: 20px;',
+                    '  height: 20px;',
+                    '  flex-shrink: 0;',
+                    '}',
+                    '#gemini-plus-open-browser-btn .gp-open-browser-icon svg {',
+                    '  width: 20px;',
+                    '  height: 20px;',
+                    '  display: block;',
+                    '}',
+                    '#gemini-plus-open-browser-btn.gp-rail-compact {',
+                    '  min-width: 0 !important;',
+                    '  width: 44px !important;',
+                    '  padding-left: 0 !important;',
+                    '  padding-right: 0 !important;',
+                    '  justify-content: center !important;',
+                    '}',
+                    '#gemini-plus-open-browser-btn.gp-rail-compact .gp-open-browser-label {',
+                    '  display: none !important;',
+                    '}',
+                    '#gemini-plus-open-browser-btn.gp-rail-compact .gem-button-icon-container {',
+                    '  margin-right: 0 !important;',
                     '}'
                 ].join('\n');
                 (document.head || document.documentElement).appendChild(style);
@@ -661,13 +705,28 @@ internal object GeminiWebScripts {
             }
 
             function syncRefreshButtonLayout(btn, searchBtn, parent) {
+                var navRoot = searchBtn.closest(
+                    'bard-sidenav, mat-sidenav, side-navigation-content, [role="navigation"], nav, .sidenav-with-history-container'
+                );
+                var navWidth = navRoot ? navRoot.getBoundingClientRect().width : window.innerWidth;
+                var searchRect = searchBtn.getBoundingClientRect();
+                if ((navRoot && navWidth > 0 && navWidth < 180) || searchRect.width <= 0) {
+                    btn.style.setProperty('display', 'none', 'important');
+                    setStyleIfChanged(searchBtn, 'width', '');
+                    setStyleIfChanged(searchBtn, 'minWidth', '');
+                    setStyleIfChanged(searchBtn, 'padding', '');
+                    setStyleIfChanged(searchBtn, 'marginLeft', '');
+                    setStyleIfChanged(searchBtn, 'marginRight', '');
+                    return;
+                }
+                btn.style.removeProperty('display');
+
                 var searchCs = window.getComputedStyle(searchBtn);
                 var iconEl = searchBtn.querySelector('mat-icon') || searchBtn.querySelector('svg') || searchBtn;
                 var iconColor = window.getComputedStyle(iconEl).color;
                 if (isTransparentColor(iconColor)) {
                     iconColor = isPageLightTheme() ? '#444746' : '#E3E3E3';
                 }
-                var searchRect = searchBtn.getBoundingClientRect();
                 var rawH = Math.round(searchRect.height) || parseFloat(searchCs.height) || 48;
                 var btnH = Math.max(rawH, 40);
 
@@ -682,7 +741,7 @@ internal object GeminiWebScripts {
                 setStyleIfChanged(btn, 'marginRight', '8px');
 
                 // Keep all 3 sidebar header icons (Refresh, Search, Close X) comfortably
-                // inside the 312px sidebar header with Search centered between Refresh and X.
+                // inside the expanded sidebar header with Search centered between Refresh and X.
                 setStyleIfChanged(searchBtn, 'width', '38px');
                 setStyleIfChanged(searchBtn, 'minWidth', '38px');
                 setStyleIfChanged(searchBtn, 'padding', '0px');
@@ -694,18 +753,27 @@ internal object GeminiWebScripts {
                     closeBtn = parent.parentElement.querySelector('button[aria-label*="Close" i], [data-test-id*="close"]');
                 }
                 if (closeBtn) {
-                    setStyleIfChanged(closeBtn, 'width', '38px');
-                    setStyleIfChanged(closeBtn, 'minWidth', '38px');
-                    setStyleIfChanged(closeBtn, 'padding', '0px');
-                    setStyleIfChanged(closeBtn, 'marginRight', '0px');
-                    var sRectNow = searchBtn.getBoundingClientRect();
-                    var cRectNow = closeBtn.getBoundingClientRect();
-                    if (sRectNow.width > 0 && cRectNow.width > 0) {
-                        var appliedLeft = parseFloat(closeBtn.style.marginLeft || '0') || 0;
-                        var naturalGap = (cRectNow.left - sRectNow.right) - appliedLeft;
-                        setStyleIfChanged(closeBtn, 'marginLeft', Math.round(8 - naturalGap) + 'px');
+                    var cRectCheck = closeBtn.getBoundingClientRect();
+                    if (cRectCheck.width > 0 && cRectCheck.height > 0) {
+                        setStyleIfChanged(closeBtn, 'width', '38px');
+                        setStyleIfChanged(closeBtn, 'minWidth', '38px');
+                        setStyleIfChanged(closeBtn, 'padding', '0px');
+                        setStyleIfChanged(closeBtn, 'marginRight', '0px');
+                        var sRectNow = searchBtn.getBoundingClientRect();
+                        var cRectNow = closeBtn.getBoundingClientRect();
+                        if (sRectNow.width > 0 && cRectNow.width > 0) {
+                            var appliedLeft = parseFloat(closeBtn.style.marginLeft || '0') || 0;
+                            var naturalGap = (cRectNow.left - sRectNow.right) - appliedLeft;
+                            setStyleIfChanged(closeBtn, 'marginLeft', Math.round(8 - naturalGap) + 'px');
+                        } else {
+                            setStyleIfChanged(closeBtn, 'marginLeft', '0px');
+                        }
                     } else {
-                        setStyleIfChanged(closeBtn, 'marginLeft', '0px');
+                        setStyleIfChanged(closeBtn, 'width', '');
+                        setStyleIfChanged(closeBtn, 'minWidth', '');
+                        setStyleIfChanged(closeBtn, 'padding', '');
+                        setStyleIfChanged(closeBtn, 'marginLeft', '');
+                        setStyleIfChanged(closeBtn, 'marginRight', '');
                     }
                 }
 
@@ -1079,10 +1147,180 @@ internal object GeminiWebScripts {
                 }
             }
 
+            // 4. Replace the side drawer "Get App" button with "Open Browser?" + open_in_browser icon
+            function isSideGetAppHref(href) {
+                if (!href) return false;
+                var h = href.toLowerCase();
+                return h.indexOf('play.google.com/store/apps') !== -1 ||
+                    h.indexOf('market://') === 0 ||
+                    h.indexOf('app.goo.gl') !== -1 ||
+                    h.indexOf('gemini.google.com/download') !== -1 ||
+                    h.indexOf('g.co/gemini/app') !== -1 ||
+                    (h.indexOf('intent://') === 0 && (h.indexOf('com.google.android.apps.bard') !== -1 || h.indexOf('com.android.vending') !== -1));
+            }
+
+            function findSidebarGetAppButton() {
+                var navRoots = document.querySelectorAll(
+                    'bard-sidenav, mat-sidenav, side-navigation-content, .sidenav-with-history-container'
+                );
+                for (var r = 0; r < navRoots.length; r++) {
+                    var controls = navRoots[r].querySelectorAll('button, a, [role="button"]');
+                    for (var i = 0; i < controls.length; i++) {
+                        var el = controls[i];
+                        if (el.id === 'gemini-plus-open-browser-btn' || el.id === 'gemini-plus-refresh-btn') continue;
+                        if (el.closest('.conversation, [data-test-id*="conversation"], .conversations-list-container, a[href*="/app/"]')) continue;
+
+                        if (el.getAttribute('data-gp-replaced-get-app') === '1') {
+                            return el;
+                        }
+
+                        var label = (el.innerText || el.getAttribute('aria-label') || '').replace(/\s+/g, ' ').trim();
+                        var href = el.getAttribute('href') || '';
+                        if (/^(get|download|open in)\s+(the\s+)?(gemini\s+)?app$/i.test(label) || isSideGetAppHref(href)) {
+                            return el;
+                        }
+                    }
+                }
+                return null;
+            }
+
+            function getNgContentAttr(el) {
+                if (!el || !el.attributes) return null;
+                for (var i = 0; i < el.attributes.length; i++) {
+                    var name = el.attributes[i].name;
+                    if (name.indexOf('_ngcontent-') === 0) return name;
+                }
+                return null;
+            }
+
+            function syncOpenBrowserLayout(btn, getAppBtn) {
+                var navRoot = (btn || getAppBtn).closest(
+                    'bard-sidenav, mat-sidenav, side-navigation-content, .sidenav-with-history-container'
+                );
+                var navWidth = navRoot ? navRoot.getBoundingClientRect().width : window.innerWidth;
+                if (navRoot && navWidth > 0 && navWidth < 160) {
+                    btn.classList.add('gp-rail-compact');
+                } else {
+                    btn.classList.remove('gp-rail-compact');
+                }
+            }
+
+            function ensureOpenBrowserButton() {
+                var getAppBtn = findSidebarGetAppButton();
+                if (!getAppBtn || !getAppBtn.parentElement) return;
+
+                getAppBtn.setAttribute('data-gp-replaced-get-app', '1');
+                getAppBtn.classList.add('gemini-plus-hidden');
+
+                var parent = getAppBtn.parentElement;
+                var existing = document.getElementById('gemini-plus-open-browser-btn');
+                if (existing) {
+                    if (existing.parentElement !== parent || existing.nextElementSibling !== getAppBtn) {
+                        parent.insertBefore(existing, getAppBtn);
+                    }
+                    syncOpenBrowserLayout(existing, getAppBtn);
+                    return;
+                }
+
+                var btn = document.createElement('button');
+                btn.id = 'gemini-plus-open-browser-btn';
+                btn.type = 'button';
+                btn.setAttribute('aria-label', 'Open Browser?');
+                btn.title = 'Open Browser?';
+
+                var ngAttr = getNgContentAttr(getAppBtn);
+                if (ngAttr) btn.setAttribute(ngAttr, '');
+
+                var rawClasses = (getAppBtn.className || '').split(/\s+/);
+                var copiedClasses = [];
+                for (var c = 0; c < rawClasses.length; c++) {
+                    var cls = rawClasses[c];
+                    if (!cls) continue;
+                    if (cls === 'gemini-plus-hidden' || cls === 'ng-star-inserted' || cls.indexOf('mat-badge') === 0) {
+                        continue;
+                    }
+                    copiedClasses.push(cls);
+                }
+                if (copiedClasses.length > 0) {
+                    btn.className = copiedClasses.join(' ');
+                }
+
+                var rippleSpan = document.createElement('span');
+                rippleSpan.className = 'mat-mdc-button-persistent-ripple mdc-button__ripple';
+
+                var mdcLabel = document.createElement('span');
+                mdcLabel.className = 'mdc-button__label';
+
+                var gemContent = document.createElement('span');
+                gemContent.className = 'gem-button-content';
+                if (ngAttr) gemContent.setAttribute(ngAttr, '');
+
+                var iconContainer = document.createElement('span');
+                iconContainer.className = 'gem-button-icon-container gp-open-browser-icon';
+                if (ngAttr) iconContainer.setAttribute(ngAttr, '');
+                iconContainer.appendChild(
+                    svgEl('svg', {
+                        viewBox: '0 0 24 24',
+                        width: '20',
+                        height: '20',
+                        fill: 'none',
+                        stroke: 'currentColor',
+                        'stroke-width': '1.85',
+                        'stroke-linecap': 'round',
+                        'stroke-linejoin': 'round',
+                        'aria-hidden': 'true'
+                    }, [
+                        svgEl('path', {
+                            d: 'M9 20H5.5A2.5 2.5 0 0 1 3 17.5V6.5A2.5 2.5 0 0 1 5.5 4h13A2.5 2.5 0 0 1 21 6.5v11a2.5 2.5 0 0 1-2.5 2.5H15'
+                        }),
+                        svgEl('path', {
+                            d: 'M3 8.5h18'
+                        }),
+                        svgEl('path', {
+                            d: 'M12 20V12m0 0-3 3m3-3 3 3'
+                        })
+                    ])
+                );
+
+                var textSpan = document.createElement('span');
+                textSpan.className = 'gds-body-m gp-open-browser-label';
+                if (ngAttr) textSpan.setAttribute(ngAttr, '');
+                textSpan.textContent = 'Open Browser?';
+
+                gemContent.appendChild(iconContainer);
+                gemContent.appendChild(textSpan);
+                mdcLabel.appendChild(gemContent);
+
+                var focusIndicator = document.createElement('span');
+                focusIndicator.className = 'mat-focus-indicator';
+
+                var touchTarget = document.createElement('span');
+                touchTarget.className = 'mat-mdc-button-touch-target';
+
+                btn.appendChild(rippleSpan);
+                btn.appendChild(mdcLabel);
+                btn.appendChild(focusIndicator);
+                btn.appendChild(touchTarget);
+
+                btn.addEventListener('click', function(e) {
+                    e.preventDefault();
+                    e.stopPropagation();
+                    if (window.GeminiPlusBridge && window.GeminiPlusBridge.openInExternalBrowser) {
+                        window.GeminiPlusBridge.openInExternalBrowser();
+                    } else {
+                        window.open('https://gemini.google.com/app', '_blank', 'noopener,noreferrer');
+                    }
+                });
+
+                parent.insertBefore(btn, getAppBtn);
+                syncOpenBrowserLayout(btn, getAppBtn);
+            }
+
             function runAllEnhancements() {
                 try { ensureRefreshButton(); } catch (_) {}
                 try { ensureGeminiPlusTitle(); } catch (_) {}
                 try { enhanceNewChatGreetingSpark(); } catch (_) {}
+                try { ensureOpenBrowserButton(); } catch (_) {}
             }
 
             window.__geminiPlusRunEnhancements = runAllEnhancements;
@@ -1133,6 +1371,7 @@ internal object GeminiWebScripts {
                 setTimeout(runAllEnhancements, 700);
             }, true);
             window.addEventListener('popstate', scheduleEnhancements);
+            window.addEventListener('resize', scheduleEnhancements);
             window.addEventListener('transitionend', scheduleEnhancements, true);
 
             runAllEnhancements();

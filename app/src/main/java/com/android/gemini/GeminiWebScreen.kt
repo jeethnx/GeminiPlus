@@ -13,6 +13,7 @@ import android.graphics.Bitmap
 import android.graphics.Rect
 import android.net.Uri
 import android.os.Build
+import android.os.Bundle
 import android.os.Environment
 import android.os.Handler
 import android.os.HandlerThread
@@ -65,7 +66,9 @@ import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.union
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.windowInsetsPadding
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Button
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
@@ -78,6 +81,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -92,10 +96,12 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.tooling.preview.Devices
 import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
@@ -134,13 +140,15 @@ fun GeminiWebScreen(
     val lifecycleOwner = LocalLifecycleOwner.current
     val density = LocalDensity.current
     val layoutDirection = LocalLayoutDirection.current
+    val windowContainerSize = LocalWindowInfo.current.containerSize
     val fallbackSurfaceColor = MaterialTheme.colorScheme.background
 
     var webViewRef by remember { mutableStateOf<WebView?>(null) }
+    val webViewStateBundle = rememberSaveable { Bundle() }
     var canGoBack by remember { mutableStateOf(false) }
     var loadProgress by remember { mutableIntStateOf(0) }
-    var hasCommittedFirstPage by remember { mutableStateOf(false) }
-    var bootIntroFinished by remember { mutableStateOf(false) }
+    var hasCommittedFirstPage by rememberSaveable { mutableStateOf(false) }
+    var bootIntroFinished by rememberSaveable { mutableStateOf(false) }
     var errorDescription by remember { mutableStateOf<String?>(null) }
     var liveFrames by remember { mutableStateOf(LiveEdgeFrames()) }
 
@@ -167,10 +175,11 @@ fun GeminiWebScreen(
         )
     }
 
-    // Measure system bar frame sizes so our live edge strips fill the exact upper
-    // (status bar + cutout) and lower (gesture nav bar) frames seamlessly around the WebView.
+    // Measure system bar & cutout frame sizes so our live edge strips fill the exact upper
+    // (status bar + cutout) and lower (gesture nav bar / foldable Taskbar / cutout) frames
+    // seamlessly around the WebView across phones, foldables, tablets, and multi-window.
     val topInsetPx = WindowInsets.statusBars.union(WindowInsets.displayCutout).getTop(density)
-    val navBottomPx = WindowInsets.navigationBars.getBottom(density)
+    val navBottomPx = WindowInsets.navigationBars.union(WindowInsets.displayCutout).getBottom(density)
     val sideInsets = WindowInsets.displayCutout.union(WindowInsets.navigationBars)
     val leftInsetPx = sideInsets.getLeft(density, layoutDirection)
     val rightInsetPx = sideInsets.getRight(density, layoutDirection)
@@ -185,8 +194,17 @@ fun GeminiWebScreen(
     var lastAppliedWebViewBgArgb by remember { mutableIntStateOf(topFallbackColor.toArgb()) }
 
     // Sample the rendered WebView edge pixels right after the boot animation finishes
-    // revealing the page, and whenever the screen system bar/cutout insets change (e.g. rotation).
-    LaunchedEffect(showBootAnimation, errorDescription, topInsetPx, navBottomPx) {
+    // revealing the page, and whenever the screen system bar/cutout insets or posture change
+    // (e.g. rotation, folding/unfolding, or multi-window resize).
+    LaunchedEffect(
+        showBootAnimation,
+        errorDescription,
+        topInsetPx,
+        navBottomPx,
+        leftInsetPx,
+        rightInsetPx,
+        windowContainerSize,
+    ) {
         edgeSampler.enabled = !showBootAnimation && errorDescription == null
         if (!showBootAnimation && errorDescription == null) {
             webViewRef?.let { wv ->
@@ -285,6 +303,10 @@ fun GeminiWebScreen(
                     wv.onPause()
                     CookieManager.getInstance().flush()
                 }
+                Lifecycle.Event.ON_STOP -> {
+                    webViewStateBundle.clear()
+                    wv.saveState(webViewStateBundle)
+                }
                 else -> Unit
             }
         }
@@ -303,6 +325,8 @@ fun GeminiWebScreen(
             pendingWebPermissionRequest = null
             CookieManager.getInstance().flush()
             webViewRef?.apply {
+                webViewStateBundle.clear()
+                saveState(webViewStateBundle)
                 removeJavascriptInterface(JS_BRIDGE_NAME)
                 stopLoading()
                 destroy()
@@ -373,8 +397,12 @@ fun GeminiWebScreen(
                 createConfiguredWebView(
                     context = ctx,
                     initialUrl = initialUrl,
+                    savedState = webViewStateBundle.takeIf { !it.isEmpty },
                     backgroundColorArgb = topFallbackColor.toArgb(),
                     edgeSampler = edgeSampler,
+                    onOpenInExternalBrowser = {
+                        openInBrowser(ctx, GeminiUrlPolicy.GEMINI_HOME_URL)
+                    },
                     onProgressChanged = { progress ->
                         loadProgress = progress
                         if (progress >= 65) {
@@ -696,6 +724,7 @@ private class GeminiPlusJsBridge(
     private val onEdgeColorsChanged: (Color, Color) -> Unit,
     private val onVisualStateChanged: (WebView) -> Unit,
     private val onHistoryChanged: (Boolean) -> Unit,
+    private val onOpenInExternalBrowser: () -> Unit,
 ) {
     private val mainHandler = Handler(Looper.getMainLooper())
 
@@ -747,14 +776,24 @@ private class GeminiPlusJsBridge(
             webViewProvider()?.reload()
         }
     }
+
+    @Suppress("unused")
+    @JavascriptInterface
+    fun openInExternalBrowser() {
+        mainHandler.post {
+            onOpenInExternalBrowser()
+        }
+    }
 }
 
 @SuppressLint("SetJavaScriptEnabled", "ClickableViewAccessibility")
 private fun createConfiguredWebView(
     context: Context,
     initialUrl: String,
+    savedState: Bundle?,
     backgroundColorArgb: Int,
     edgeSampler: EdgeFrameSampler,
+    onOpenInExternalBrowser: () -> Unit,
     onProgressChanged: (Int) -> Unit,
     onPageStarted: (String?) -> Unit,
     onPageCommitVisible: (WebView) -> Unit,
@@ -827,6 +866,7 @@ private fun createConfiguredWebView(
             onEdgeColorsChanged = onJsEdgeColorsChanged,
             onVisualStateChanged = onVisualStateChanged,
             onHistoryChanged = onNavigationStateChanged,
+            onOpenInExternalBrowser = onOpenInExternalBrowser,
         )
         addJavascriptInterface(bridge, JS_BRIDGE_NAME)
 
@@ -922,7 +962,10 @@ private fun createConfiguredWebView(
             }
         }
 
-        loadUrl(initialUrl)
+        val restored = savedState?.let { restoreState(it) }
+        if (restored == null) {
+            loadUrl(initialUrl)
+        }
     }
 }
 
@@ -971,6 +1014,62 @@ private fun routeInAppOrSuppress(context: Context, mainWebView: WebView, url: St
         }
         return
     }
+    openNativeScheme(context, url)
+}
+
+private fun openInBrowser(context: Context, url: String) {
+    val pm = context.packageManager
+    val browserProbe = Intent(Intent.ACTION_VIEW, "https://example.com".toUri()).apply {
+        addCategory(Intent.CATEGORY_BROWSABLE)
+    }
+    val defaultBrowserPkg = pm.resolveActivity(browserProbe, PackageManager.MATCH_DEFAULT_ONLY)
+        ?.activityInfo
+        ?.packageName
+        ?.takeIf { pkg ->
+            pkg != "android" &&
+                pkg != context.packageName &&
+                pkg != "com.google.android.googlequicksearchbox" &&
+                pkg != "com.google.android.apps.bard"
+        }
+
+    val targetIntent = Intent(Intent.ACTION_VIEW, url.toUri()).apply {
+        addCategory(Intent.CATEGORY_BROWSABLE)
+        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        if (defaultBrowserPkg != null) {
+            setPackage(defaultBrowserPkg)
+        }
+    }
+
+    if (defaultBrowserPkg != null) {
+        try {
+            context.startActivity(targetIntent)
+            return
+        } catch (_: ActivityNotFoundException) {
+            targetIntent.setPackage(null)
+        }
+    }
+
+    val browserPackages = pm.queryIntentActivities(browserProbe, PackageManager.MATCH_DEFAULT_ONLY)
+        .mapNotNull { it.activityInfo?.packageName }
+        .distinct()
+        .filter { pkg ->
+            pkg != "android" &&
+                pkg != context.packageName &&
+                pkg != "com.google.android.googlequicksearchbox" &&
+                pkg != "com.google.android.apps.bard"
+        }
+
+    for (pkg in browserPackages) {
+        try {
+            context.startActivity(
+                Intent(targetIntent).apply { setPackage(pkg) },
+            )
+            return
+        } catch (_: ActivityNotFoundException) {
+            // Try next browser candidate
+        }
+    }
+
     openNativeScheme(context, url)
 }
 
@@ -1127,7 +1226,8 @@ private fun GeminiErrorOverlay(
         Column(
             modifier = Modifier
                 .fillMaxSize()
-                .padding(horizontal = 32.dp),
+                .verticalScroll(rememberScrollState())
+                .padding(horizontal = 32.dp, vertical = 24.dp),
             verticalArrangement = Arrangement.Center,
             horizontalAlignment = Alignment.CenterHorizontally,
         ) {
@@ -1161,7 +1261,9 @@ private fun GeminiErrorOverlay(
     }
 }
 
-@Preview(showBackground = true)
+@Preview(name = "Phone", device = Devices.PHONE, showBackground = true)
+@Preview(name = "Foldable", device = Devices.FOLDABLE, showBackground = true)
+@Preview(name = "Tablet", device = Devices.TABLET, showBackground = true)
 @Composable
 private fun GeminiErrorOverlayPreview() {
     GeminiTheme(darkTheme = true) {
