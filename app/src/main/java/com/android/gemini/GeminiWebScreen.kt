@@ -57,7 +57,6 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
@@ -75,7 +74,6 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -104,8 +102,11 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.content.ContextCompat
 import androidx.core.content.FileProvider
+import androidx.core.graphics.Insets as AndroidInsets
 import androidx.core.net.toUri
+import androidx.core.view.ViewCompat
 import androidx.core.view.WindowCompat
+import androidx.core.view.WindowInsetsCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
@@ -170,24 +171,22 @@ fun GeminiWebScreen(
     // (status bar + cutout) and lower (gesture nav bar) frames seamlessly around the WebView.
     val topInsetPx = WindowInsets.statusBars.union(WindowInsets.displayCutout).getTop(density)
     val navBottomPx = WindowInsets.navigationBars.getBottom(density)
-    val imeBottomPx = WindowInsets.ime.getBottom(density)
     val sideInsets = WindowInsets.displayCutout.union(WindowInsets.navigationBars)
     val leftInsetPx = sideInsets.getLeft(density, layoutDirection)
     val rightInsetPx = sideInsets.getRight(density, layoutDirection)
 
     val topFrameDp = with(density) { topInsetPx.toDp() }
-    val bottomFrameDp = with(density) {
-        if (imeBottomPx > navBottomPx) 0.dp else navBottomPx.toDp()
-    }
+    val bottomFrameDp = with(density) { navBottomPx.toDp() }
     val leftFrameDp = with(density) { leftInsetPx.toDp() }
     val rightFrameDp = with(density) { rightInsetPx.toDp() }
 
     val topFallbackColor = liveFrames.topColor ?: fallbackSurfaceColor
     val bottomFallbackColor = liveFrames.bottomColor ?: topFallbackColor
+    var lastAppliedWebViewBgArgb by remember { mutableIntStateOf(topFallbackColor.toArgb()) }
 
     // Sample the rendered WebView edge pixels right after the boot animation finishes
-    // revealing the page, and whenever the screen insets change (rotation / keyboard).
-    LaunchedEffect(showBootAnimation, errorDescription, topInsetPx, navBottomPx, imeBottomPx) {
+    // revealing the page, and whenever the screen system bar/cutout insets change (e.g. rotation).
+    LaunchedEffect(showBootAnimation, errorDescription, topInsetPx, navBottomPx) {
         edgeSampler.enabled = !showBootAnimation && errorDescription == null
         if (!showBootAnimation && errorDescription == null) {
             webViewRef?.let { wv ->
@@ -203,18 +202,18 @@ fun GeminiWebScreen(
 
     // Auto-adapt status bar and navigation bar icon colors independently to match the
     // exact live luminance of the upper and lower frames on every screen state.
-    SideEffect {
-        val window = context.findActivity()?.window ?: return@SideEffect
-        val lightStatusIcons = if (showBootAnimation) {
-            false
-        } else {
-            topFallbackColor.luminance() > 0.5f
-        }
-        val lightNavIcons = if (showBootAnimation) {
-            false
-        } else {
-            bottomFallbackColor.luminance() > 0.5f
-        }
+    val lightStatusIcons = if (showBootAnimation) {
+        false
+    } else {
+        topFallbackColor.luminance() > 0.5f
+    }
+    val lightNavIcons = if (showBootAnimation) {
+        false
+    } else {
+        bottomFallbackColor.luminance() > 0.5f
+    }
+    LaunchedEffect(lightStatusIcons, lightNavIcons) {
+        val window = context.findActivity()?.window ?: return@LaunchedEffect
         WindowCompat.getInsetsController(window, view).apply {
             isAppearanceLightStatusBars = lightStatusIcons
             isAppearanceLightNavigationBars = lightNavIcons
@@ -363,9 +362,9 @@ fun GeminiWebScreen(
             )
         }
 
-        // WebView stays cleanly framed inside WindowInsets.safeDrawing so Gemini's header
-        // buttons never collide with the status bar and the prompt box never collides with
-        // the gesture pill or soft keyboard.
+        // Keep WebView safely framed inside systemBars, displayCutout, and ime so the
+        // prompt bar sits above the keyboard, while zeroing those handled insets on the
+        // WebView itself to avoid double-padding or layout-resize focus loops.
         AndroidView(
             modifier = Modifier
                 .fillMaxSize()
@@ -463,8 +462,15 @@ fun GeminiWebScreen(
                 }
             },
             update = { webView ->
-                webView.setBackgroundColor(topFallbackColor.toArgb())
-                canGoBack = webView.canGoBack()
+                val bgArgb = topFallbackColor.toArgb()
+                if (lastAppliedWebViewBgArgb != bgArgb) {
+                    lastAppliedWebViewBgArgb = bgArgb
+                    webView.setBackgroundColor(bgArgb)
+                }
+                val backAvailable = webView.canGoBack()
+                if (canGoBack != backAvailable) {
+                    canGoBack = backAvailable
+                }
             },
         )
 
@@ -769,6 +775,17 @@ private fun createConfiguredWebView(
         isVerticalScrollBarEnabled = true
         isHorizontalScrollBarEnabled = false
         overScrollMode = WebView.OVER_SCROLL_NEVER
+
+        // Zero insets already applied by the Compose container (systemBars, displayCutout, ime)
+        // so WebView never double-pads or triggers competing visual-viewport shrink loops.
+        ViewCompat.setOnApplyWindowInsetsListener(this) { _, windowInsets ->
+            val handledTypes = WindowInsetsCompat.Type.systemBars() or
+                WindowInsetsCompat.Type.displayCutout() or
+                WindowInsetsCompat.Type.ime()
+            WindowInsetsCompat.Builder(windowInsets)
+                .setInsets(handledTypes, AndroidInsets.NONE)
+                .build()
+        }
 
         val cookieManager = CookieManager.getInstance()
         cookieManager.setAcceptCookie(true)
