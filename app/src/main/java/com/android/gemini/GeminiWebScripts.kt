@@ -142,7 +142,8 @@ internal object GeminiWebScripts {
 
     /**
      * Suppresses "Get the Gemini app", "Download app", and "Open in app" buttons, banners,
-     * and popups on gemini.google.com without touching conversation messages.
+     * and popups as well as unsolicited feedback/survey popups on gemini.google.com without
+     * touching conversation messages or navigation menus.
      */
     const val SUPPRESS_APP_UPSELLS_SCRIPT: String = """
         (function() {
@@ -160,12 +161,33 @@ internal object GeminiWebScripts {
                     'app-download-banner,',
                     'open-in-app-banner,',
                     'smart-app-banner,',
+                    'hats-survey,',
+                    'google-hats,',
+                    'survey-container,',
+                    'feedback-banner,',
+                    'feedback-prompt,',
+                    '[id^="hats-"],',
+                    '[id^="hats_"],',
+                    '[class^="hats-"],',
+                    '[class*=" hats-"],',
                     '[data-test-id*="app-download"],',
                     '[data-test-id*="get-app"],',
                     '[data-test-id*="open-in-app"],',
+                    '[data-test-id*="feedback-banner"],',
+                    '[data-test-id*="feedback-prompt"],',
+                    '[data-test-id*="feedback-dialog"],',
+                    '[data-test-id*="survey"],',
                     '[class*="app-download-banner"],',
                     '[class*="mobile-app-banner"],',
                     '[class*="open-in-app-banner"],',
+                    '[class*="survey-banner"],',
+                    '[class*="feedback-banner"],',
+                    '[class*="feedback-popup"],',
+                    '[class*="feedback-prompt"],',
+                    'iframe[src*="hats.google"],',
+                    'iframe[src*="/hats/"],',
+                    'iframe[src*="feedback.googleusercontent.com"],',
+                    'iframe[src*="userfeedback"],',
                     '.gemini-plus-hidden { display: none !important; visibility: hidden !important; pointer-events: none !important; }'
                 ].join('\n');
                 (document.head || document.documentElement).appendChild(style);
@@ -181,11 +203,18 @@ internal object GeminiWebScripts {
 
             var upsellButtonRegex = /^(get|download|open|use|try|install|switch to|continue in)\s+(the\s+)?(gemini\s+)?app(\s+now)?$/i;
             var upsellPhraseRegex = /(get the gemini app|download the gemini app|open in (the )?gemini app|continue in (the )?gemini app|use the gemini app|switch to the gemini app|better in the gemini app|get the app|download the app|open in app)/i;
-            var dismissButtonRegex = /^(continue (on|in) (the )?web|stay on (the )?web|use (the )?web|not now|no thanks|dismiss|maybe later|skip|close)$/i;
+            var feedbackPhraseRegex = /(how satisfied are you|how would you rate|rate your experience|rate gemini|help (us )?improve gemini|help make gemini better|share (your )?feedback|give (us )?(your )?feedback|we'?d love your feedback|we value your feedback|tell us what you think|tell us about your experience|take a (quick |short )?survey|quick survey|send feedback to google|provide additional feedback|additional feedback|submit feedback|feedback submitted|thank you for your feedback|thanks for your feedback|your feedback helps)/i;
+            var dismissButtonRegex = /^(continue (on|in) (the )?web|stay on (the )?web|use (the )?web|not now|no,? thanks|dismiss|maybe later|skip( survey)?|not interested|close)$/i;
 
             function isInsideConversation(el) {
                 return !!(el && el.closest && el.closest(
                     'message-content, model-response, user-query, .markdown, .response-content, .conversation-container p, .conversation-container li, input-area-v2, rich-textarea'
+                ));
+            }
+
+            function isInsideMenuOrNav(el) {
+                return !!(el && el.closest && el.closest(
+                    'bard-sidenav, mat-sidenav, side-navigation-content, [role="menu"], mat-menu-panel'
                 ));
             }
 
@@ -205,46 +234,82 @@ internal object GeminiWebScripts {
                 el.classList.add('gemini-plus-hidden');
             }
 
+            function isShortFeedbackContainer(el, text) {
+                if (!text || text.length > 260) return false;
+                if (/settings|privacy|activity|extensions|delete chat|share chat|sign in/i.test(text)) return false;
+                var aria = (el.getAttribute && (el.getAttribute('aria-label') || '')) || '';
+                var cls = typeof el.className === 'string' ? el.className : '';
+                var testId = (el.getAttribute && (el.getAttribute('data-test-id') || '')) || '';
+                var tag = (el.tagName || '').toLowerCase();
+                var looksLikeFeedbackAttr = /feedback|survey|hats/i.test(aria + ' ' + cls + ' ' + testId + ' ' + tag);
+                return looksLikeFeedbackAttr && /feedback|survey|rate|satisfied|improve/i.test(text);
+            }
+
+            function dismissOrHideOverlay(overlay) {
+                var buttons = overlay.querySelectorAll('button, a, [role="button"]');
+                var dismissed = false;
+                for (var b = 0; b < buttons.length; b++) {
+                    var btnText = (buttons[b].innerText || buttons[b].getAttribute('aria-label') || '').replace(/\s+/g, ' ').trim();
+                    if (dismissButtonRegex.test(btnText)) {
+                        buttons[b].click();
+                        dismissed = true;
+                        break;
+                    }
+                }
+                if (!dismissed) {
+                    var pane = overlay.closest('.cdk-overlay-pane') || overlay;
+                    hideEl(pane);
+                    var container = pane.closest('.cdk-overlay-container');
+                    if (container) {
+                        var backdrops = container.querySelectorAll('.cdk-overlay-backdrop');
+                        for (var k = 0; k < backdrops.length; k++) {
+                            hideEl(backdrops[k]);
+                        }
+                    }
+                    if (document.body) document.body.style.overflow = '';
+                    document.documentElement.style.overflow = '';
+                } else {
+                    setTimeout(function() {
+                        if (document.body && document.body.contains(overlay)) {
+                            var r = overlay.getBoundingClientRect();
+                            if (r.width > 0 && r.height > 0) {
+                                var pane = overlay.closest('.cdk-overlay-pane') || overlay;
+                                hideEl(pane);
+                            }
+                        }
+                    }, 220);
+                }
+            }
+
             function sweepUpsells() {
                 var dialogs = document.querySelectorAll(
-                    '[role="dialog"], [role="alertdialog"], mat-dialog-container, mat-bottom-sheet-container, .cdk-overlay-pane'
+                    '[role="dialog"], [role="alertdialog"], mat-dialog-container, mat-bottom-sheet-container, mat-snack-bar-container, simple-snack-bar, .cdk-overlay-pane, [role="complementary"], [role="banner"], [class*="survey"], [class*="feedback-banner"], [class*="feedback-popup"], [class*="feedback-prompt"], [data-test-id*="feedback"], [data-test-id*="survey"]'
                 );
                 for (var d = 0; d < dialogs.length; d++) {
                     var dialog = dialogs[d];
                     if (dialog.classList.contains('gemini-plus-hidden')) continue;
-                    var dialogText = (dialog.innerText || '').trim();
-                    if (!dialogText || dialogText.length > 600) continue;
-                    if (!upsellPhraseRegex.test(dialogText)) continue;
+                    if (isInsideConversation(dialog) || isInsideMenuOrNav(dialog)) continue;
+                    if (dialog.querySelector && dialog.querySelector('[role="menu"], mat-menu-panel')) continue;
 
-                    var buttons = dialog.querySelectorAll('button, a, [role="button"]');
-                    var dismissed = false;
-                    for (var b = 0; b < buttons.length; b++) {
-                        var btnText = (buttons[b].innerText || buttons[b].getAttribute('aria-label') || '').trim();
-                        if (dismissButtonRegex.test(btnText)) {
-                            buttons[b].click();
-                            dismissed = true;
-                            break;
-                        }
+                    if (dialog.querySelector && dialog.querySelector('iframe[src*="hats.google"], iframe[src*="/hats/"], iframe[src*="feedback.googleusercontent.com"], iframe[src*="userfeedback"]')) {
+                        hideEl(dialog.closest('.cdk-overlay-pane') || dialog);
+                        continue;
                     }
-                    if (!dismissed) {
-                        var pane = dialog.closest('.cdk-overlay-pane') || dialog;
-                        hideEl(pane);
-                        var container = pane.closest('.cdk-overlay-container');
-                        if (container) {
-                            var backdrops = container.querySelectorAll('.cdk-overlay-backdrop');
-                            for (var k = 0; k < backdrops.length; k++) {
-                                hideEl(backdrops[k]);
-                            }
-                        }
-                        if (document.body) document.body.style.overflow = '';
-                        document.documentElement.style.overflow = '';
-                    }
+
+                    var dialogText = (dialog.innerText || '').replace(/\s+/g, ' ').trim();
+                    if (!dialogText || dialogText.length > 600) continue;
+
+                    var matchesUpsell = upsellPhraseRegex.test(dialogText);
+                    var matchesFeedback = feedbackPhraseRegex.test(dialogText) || isShortFeedbackContainer(dialog, dialogText);
+                    if (!matchesUpsell && !matchesFeedback) continue;
+
+                    dismissOrHideOverlay(dialog);
                 }
 
                 var controls = document.querySelectorAll('a, button, [role="button"], [role="link"]');
                 for (var i = 0; i < controls.length; i++) {
                     var el = controls[i];
-                    if (el.classList.contains('gemini-plus-hidden') || isInsideConversation(el)) continue;
+                    if (el.classList.contains('gemini-plus-hidden') || isInsideConversation(el) || isInsideMenuOrNav(el)) continue;
 
                     var href = el.getAttribute('href') || '';
                     var label = (el.innerText || el.getAttribute('aria-label') || '').replace(/\s+/g, ' ').trim();
