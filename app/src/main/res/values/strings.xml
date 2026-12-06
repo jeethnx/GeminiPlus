@@ -1,0 +1,13 @@
+<resources>
+    <string name="app_name">Gemini+</string>
+    <string name="loading_gemini">Loading Gemini…</string>
+    <string name="offline_title">Unable to reach Gemini</string>
+    <string name="offline_message">Check your internet connection and try again.</string>
+    <string name="retry">Try again</string>
+    <string name="open_in_browser">Open in browser</string>
+    <string name="download_started">Downloading %1$s</string>
+    <string name="download_failed">Unable to start download</string>
+    <string name="choose_file">Select a file</string>
+    <string name="camera_capture">Take photo</string>
+    <string name="no_browser_found">No app available to open this link</string>
+</resources>
