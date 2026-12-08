@@ -2,7 +2,7 @@
 <resources>
     <color name="gemini_surface_light">#FFFFFFFF</color>
     <color name="gemini_surface_dark">#FF131314</color>
-    <color name="gemini_icon_background">#FF131314</color>
+    <color name="gemini_icon_background">#FF000000</color>
     <color name="gemini_blue">#FF4285F4</color>
     <color name="gemini_red">#FFEA4335</color>
     <color name="gemini_yellow">#FFFBBC04</color>
