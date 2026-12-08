@@ -33,6 +33,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -42,6 +43,8 @@ import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.clipPath
@@ -56,6 +59,7 @@ import androidx.compose.ui.tooling.preview.Devices
 import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.util.lerp
 import com.android.gemini.ui.theme.GeminiTheme
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -65,8 +69,6 @@ private val BootGeminiBlueCore = Color(0xFF4285F4)
 private val BootGeminiRed = Color(0xFFEA4335)
 private val BootGeminiYellow = Color(0xFFFBBC04)
 private val BootGeminiGreen = Color(0xFF34A853)
-private val BootSurfaceDark = Color(0xFF131314)
-private val BootSurfaceGlow = Color(0xFF1E222D)
 
 @Composable
 fun GeminiBootAnimation(
@@ -74,18 +76,23 @@ fun GeminiBootAnimation(
     modifier: Modifier = Modifier,
     previewFinalState: Boolean = false,
 ) {
-    val sparkScale = remember { Animatable(if (previewFinalState) 1f else 0.14f) }
-    val sparkRotation = remember { Animatable(if (previewFinalState) 0f else -105f) }
+    // Stage 1: Official 4-color Gemini spark entrance
+    val sparkScale = remember { Animatable(if (previewFinalState) 1f else 0.16f) }
+    val sparkRotation = remember { Animatable(if (previewFinalState) 0f else -95f) }
     val sparkAlpha = remember { Animatable(if (previewFinalState) 1f else 0f) }
-
     val rippleProgress = remember { Animatable(if (previewFinalState) 1f else 0f) }
 
+    // Stage 2: Morph from official colorful Gemini spark -> exact outlined pitch-black Gemini+ icon
+    val morphProgress = remember { Animatable(if (previewFinalState) 1f else 0f) }
+
+    // Stage 3: Chubby rounded white '+' pops into bottom-right
     val plusScale = remember { Animatable(if (previewFinalState) 1f else 0f) }
-    val plusRotation = remember { Animatable(if (previewFinalState) 0f else -55f) }
+    val plusRotation = remember { Animatable(if (previewFinalState) 0f else -45f) }
     val plusFlashAlpha = remember { Animatable(0f) }
 
+    // Stage 4: "Gemini+" wordmark & subtle shimmer ribbon
     val titleAlpha = remember { Animatable(if (previewFinalState) 1f else 0f) }
-    val titleOffsetY = remember { Animatable(if (previewFinalState) 0f else 28f) }
+    val titleOffsetY = remember { Animatable(if (previewFinalState) 0f else 24f) }
 
     val infiniteTransition = rememberInfiniteTransition(label = "gemini_boot_idle")
     val auraAngle by infiniteTransition.animateFloat(
@@ -99,7 +106,7 @@ fun GeminiBootAnimation(
     )
     val breatheScale by infiniteTransition.animateFloat(
         initialValue = 1f,
-        targetValue = 1.045f,
+        targetValue = 1.035f,
         animationSpec = infiniteRepeatable(
             animation = tween(durationMillis = 1500, easing = FastOutSlowInEasing),
             repeatMode = RepeatMode.Reverse,
@@ -119,15 +126,18 @@ fun GeminiBootAnimation(
     LaunchedEffect(previewFinalState) {
         if (previewFinalState) return@LaunchedEffect
 
-        // Phase 1: Gemini spark blooms & rotates smoothly into place
+        // Wait for the first rendered frame so cold-start WebView init never skips Phase 1
+        withFrameNanos { }
+
+        // Phase 1 (0..600ms): Official 4-color Gemini spark blooms into view
         launch {
-            sparkAlpha.animateTo(1f, tween(durationMillis = 280, easing = FastOutSlowInEasing))
+            sparkAlpha.animateTo(1f, tween(durationMillis = 260, easing = FastOutSlowInEasing))
         }
         launch {
             sparkScale.animateTo(
                 targetValue = 1f,
                 animationSpec = spring(
-                    dampingRatio = 0.62f,
+                    dampingRatio = 0.64f,
                     stiffness = Spring.StiffnessLow,
                 ),
             )
@@ -135,27 +145,34 @@ fun GeminiBootAnimation(
         launch {
             sparkRotation.animateTo(
                 targetValue = 0f,
+                animationSpec = tween(durationMillis = 560, easing = FastOutSlowInEasing),
+            )
+        }
+        launch {
+            delay(140L)
+            rippleProgress.animateTo(
+                targetValue = 1f,
                 animationSpec = tween(durationMillis = 680, easing = FastOutSlowInEasing),
             )
         }
 
-        // Luminous ripple ring expands shortly after spark bloom starts
+        // Phase 2 (580..1220ms): Official Gemini spark morphs into the white-outlined pitch-black Gemini+ icon
         launch {
-            delay(180)
-            rippleProgress.animateTo(
+            delay(580L)
+            morphProgress.animateTo(
                 targetValue = 1f,
-                animationSpec = tween(durationMillis = 720, easing = FastOutSlowInEasing),
+                animationSpec = tween(durationMillis = 640, easing = FastOutSlowInEasing),
             )
         }
 
-        // Phase 2: Pill-shaped bold white '+' pops cleanly beneath the blue tip
+        // Phase 3 (960..1400ms): Exact pill '+' snaps cleanly into the bottom-right corner
         launch {
-            delay(430)
+            delay(960L)
             launch {
                 plusScale.animateTo(
                     targetValue = 1f,
                     animationSpec = spring(
-                        dampingRatio = 0.50f,
+                        dampingRatio = 0.54f,
                         stiffness = Spring.StiffnessMediumLow,
                     ),
                 )
@@ -164,42 +181,36 @@ fun GeminiBootAnimation(
                 plusRotation.animateTo(
                     targetValue = 0f,
                     animationSpec = spring(
-                        dampingRatio = 0.60f,
+                        dampingRatio = 0.62f,
                         stiffness = Spring.StiffnessMediumLow,
                     ),
                 )
             }
             launch {
                 plusFlashAlpha.animateTo(0.85f, tween(durationMillis = 140))
-                plusFlashAlpha.animateTo(0f, tween(durationMillis = 360))
+                plusFlashAlpha.animateTo(0f, tween(durationMillis = 320))
             }
         }
 
-        // Phase 3: "Gemini+" wordmark rises smoothly into view
+        // Phase 4 (1080..1500ms): "Gemini+" wordmark & monochrome shimmer ribbon appear
         launch {
-            delay(640)
+            delay(1080L)
             launch {
-                titleAlpha.animateTo(1f, tween(durationMillis = 420, easing = FastOutSlowInEasing))
+                titleAlpha.animateTo(1f, tween(durationMillis = 400, easing = FastOutSlowInEasing))
             }
             launch {
-                titleOffsetY.animateTo(0f, tween(durationMillis = 460, easing = FastOutSlowInEasing))
+                titleOffsetY.animateTo(0f, tween(durationMillis = 440, easing = FastOutSlowInEasing))
             }
         }
 
-        // Signal intro choreography complete so screen can reveal Gemini once ready
-        delay(1200)
+        delay(1750L)
         onIntroFinished()
     }
 
     Box(
         modifier = modifier
             .fillMaxSize()
-            .background(
-                Brush.radialGradient(
-                    colors = listOf(BootSurfaceGlow, BootSurfaceDark),
-                    radius = 900f,
-                )
-            ),
+            .background(Color.Black),
         contentAlignment = Alignment.Center,
     ) {
         Column(
@@ -211,60 +222,64 @@ fun GeminiBootAnimation(
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.Center,
         ) {
-            // Choreographed Gemini+ animated emblem
+            // 164dp emblem frame mapped directly to the 72dp visible area of the 108dp launcher icon
             Canvas(
                 modifier = Modifier.size(164.dp),
             ) {
                 val canvasCenter = Offset(size.width / 2f, size.height / 2f)
-                val unit = size.minDimension / 72f // Maps directly to our 72x72 icon frame
+                val unit = size.minDimension / 72f
+                val morph = morphProgress.value.coerceIn(0f, 1f)
 
-                // 1. Rotating 4-color ambient aura behind the spark
-                rotate(degrees = auraAngle, pivot = canvasCenter) {
-                    val auraRadius = size.minDimension * 0.46f
-                    val auraAlpha = 0.24f * sparkAlpha.value
-                    drawCircle(
-                        brush = Brush.radialGradient(
-                            colors = listOf(BootGeminiBlue.copy(alpha = auraAlpha), Color.Transparent),
-                            center = canvasCenter + Offset(auraRadius * 0.35f, 0f),
+                // 1. Official 4-color ambient aura fades out smoothly as the icon transitions to monochrome white/black
+                val auraFade = 1f - morph
+                if ((auraFade > 0.01f) && (sparkAlpha.value > 0.01f)) {
+                    rotate(degrees = auraAngle, pivot = canvasCenter) {
+                        val auraRadius = size.minDimension * 0.46f
+                        val auraAlpha = 0.28f * sparkAlpha.value * auraFade
+                        drawCircle(
+                            brush = Brush.radialGradient(
+                                colors = listOf(BootGeminiBlue.copy(alpha = auraAlpha), Color.Transparent),
+                                center = canvasCenter + Offset(auraRadius * 0.35f, 0f),
+                                radius = auraRadius,
+                            ),
                             radius = auraRadius,
-                        ),
-                        radius = auraRadius,
-                        center = canvasCenter + Offset(auraRadius * 0.35f, 0f),
-                    )
-                    drawCircle(
-                        brush = Brush.radialGradient(
-                            colors = listOf(BootGeminiRed.copy(alpha = auraAlpha * 0.85f), Color.Transparent),
+                            center = canvasCenter + Offset(auraRadius * 0.35f, 0f),
+                        )
+                        drawCircle(
+                            brush = Brush.radialGradient(
+                                colors = listOf(BootGeminiRed.copy(alpha = auraAlpha * 0.85f), Color.Transparent),
+                                center = canvasCenter + Offset(0f, -auraRadius * 0.35f),
+                                radius = auraRadius * 0.9f,
+                            ),
+                            radius = auraRadius * 0.9f,
                             center = canvasCenter + Offset(0f, -auraRadius * 0.35f),
-                            radius = auraRadius * 0.9f,
-                        ),
-                        radius = auraRadius * 0.9f,
-                        center = canvasCenter + Offset(0f, -auraRadius * 0.35f),
-                    )
-                    drawCircle(
-                        brush = Brush.radialGradient(
-                            colors = listOf(BootGeminiYellow.copy(alpha = auraAlpha * 0.8f), Color.Transparent),
-                            center = canvasCenter + Offset(-auraRadius * 0.35f, 0f),
+                        )
+                        drawCircle(
+                            brush = Brush.radialGradient(
+                                colors = listOf(BootGeminiYellow.copy(alpha = auraAlpha * 0.8f), Color.Transparent),
+                                center = canvasCenter + Offset(-auraRadius * 0.35f, 0f),
+                                radius = auraRadius * 0.85f,
+                            ),
                             radius = auraRadius * 0.85f,
-                        ),
-                        radius = auraRadius * 0.85f,
-                        center = canvasCenter + Offset(-auraRadius * 0.35f, 0f),
-                    )
-                    drawCircle(
-                        brush = Brush.radialGradient(
-                            colors = listOf(BootGeminiGreen.copy(alpha = auraAlpha * 0.85f), Color.Transparent),
-                            center = canvasCenter + Offset(0f, auraRadius * 0.35f),
+                            center = canvasCenter + Offset(-auraRadius * 0.35f, 0f),
+                        )
+                        drawCircle(
+                            brush = Brush.radialGradient(
+                                colors = listOf(BootGeminiGreen.copy(alpha = auraAlpha * 0.85f), Color.Transparent),
+                                center = canvasCenter + Offset(0f, auraRadius * 0.35f),
+                                radius = auraRadius * 0.9f,
+                            ),
                             radius = auraRadius * 0.9f,
-                        ),
-                        radius = auraRadius * 0.9f,
-                        center = canvasCenter + Offset(0f, auraRadius * 0.35f),
-                    )
+                            center = canvasCenter + Offset(0f, auraRadius * 0.35f),
+                        )
+                    }
                 }
 
-                // 2. Expanding luminous boot ring
+                // 2. Expanding luminous ripple ring during initial Gemini bloom
                 val rProg = rippleProgress.value
                 if (rProg in 0.01f..0.99f) {
                     val ringRadius = size.minDimension * (0.20f + 0.42f * rProg)
-                    val ringAlpha = (1f - rProg) * 0.45f
+                    val ringAlpha = (1f - rProg) * 0.45f * (1f - morph * 0.5f)
                     drawCircle(
                         brush = Brush.sweepGradient(
                             colors = listOf(
@@ -282,51 +297,105 @@ fun GeminiBootAnimation(
                     )
                 }
 
-                // Exact spark center mapped from 108dp icon (49.5, 50.5) -> 72dp frame (31.5, 32.5)
-                val sparkCenter = Offset(31.5f * unit, 32.5f * unit)
+                // Morphing geometry:
+                // Official centered Gemini spark (36.0, 36.0, r=24.8, k=0.19, c=0.39)
+                //   -> Exact new icon base star (52.6-18=34.6, 53.3-18=35.3, R0=20.09, k=0.140, c=0.485)
+                val starCenter = Offset(
+                    x = lerp(36.0f, 34.6f, morph) * unit,
+                    y = lerp(36.0f, 35.3f, morph) * unit,
+                )
+                val starRadius = lerp(24.8f, 20.09f, morph) * unit
+                val k = lerp(0.19f, 0.140f, morph)
+                val c = lerp(0.39f, 0.485f, morph)
+
                 val combinedSparkScale = sparkScale.value * if (previewFinalState) 1f else breatheScale
 
-                // 3. Official 4-color Gemini spark
                 if (sparkAlpha.value > 0.01f) {
-                    scale(scale = combinedSparkScale, pivot = sparkCenter) {
-                        rotate(degrees = sparkRotation.value, pivot = sparkCenter) {
-                            drawGeminiFourColorSpark(
-                                center = sparkCenter,
-                                radius = 25.0f * unit,
-                                alpha = sparkAlpha.value,
+                    scale(scale = combinedSparkScale, pivot = starCenter) {
+                        rotate(degrees = sparkRotation.value, pivot = starCenter) {
+                            val starPath = buildStarPath(
+                                center = starCenter,
+                                radius = starRadius,
+                                k = k,
+                                c = c,
                             )
+
+                            // White thick rounded outline blooms smoothly around the star (exact final stroke: 13.78 * unit => 5.78 * unit visible wall girth)
+                            if (morph > 0.01f) {
+                                val outlineWidth = 13.78f * unit * morph
+                                val outlineColor = Color.White.copy(alpha = sparkAlpha.value * morph)
+                                drawPath(
+                                    path = starPath,
+                                    color = outlineColor,
+                                    style = Stroke(
+                                        width = outlineWidth,
+                                        cap = StrokeCap.Round,
+                                        join = StrokeJoin.Round,
+                                    ),
+                                )
+                                drawPath(path = starPath, color = outlineColor)
+                            }
+
+                            // Pitch-black inner core with subtly rounded tips cross-fades beneath the official 4-color fill
+                            if (morph > 0.01f) {
+                                val innerStrokeWidth = 2.23f * unit * morph
+                                val innerColor = Color.Black.copy(alpha = sparkAlpha.value * morph)
+                                drawPath(
+                                    path = starPath,
+                                    color = innerColor,
+                                    style = Stroke(
+                                        width = innerStrokeWidth,
+                                        cap = StrokeCap.Round,
+                                        join = StrokeJoin.Round,
+                                    ),
+                                )
+                                drawPath(
+                                    path = starPath,
+                                    color = innerColor,
+                                )
+                            }
+
+                            // Official 4-color Gemini spark fill fades out as pitch-black core & white outline take over
+                            val officialColorAlpha = sparkAlpha.value * (1f - morph)
+                            if (officialColorAlpha > 0.01f) {
+                                drawGeminiFourColorFill(
+                                    starPath = starPath,
+                                    center = starCenter,
+                                    radius = starRadius,
+                                    alpha = officialColorAlpha,
+                                )
+                            }
                         }
                     }
                 }
 
-                // Exact pill '+' center mapped from 108dp icon (69.5, 68.5) -> 72dp frame (51.5, 50.5)
-                val plusCenter = Offset(51.5f * unit, 50.5f * unit)
+                // Exact '+' position mapped from 108dp icon (72.9, 72.7) -> 72dp frame (54.9, 54.7)
+                val plusCenter = Offset(54.9f * unit, 54.7f * unit)
 
-                // Subtle glow burst when the '+' snaps into place
                 if (plusFlashAlpha.value > 0.01f) {
                     drawCircle(
                         brush = Brush.radialGradient(
                             colors = listOf(
-                                Color.White.copy(alpha = plusFlashAlpha.value * 0.65f),
-                                BootGeminiBlue.copy(alpha = plusFlashAlpha.value * 0.35f),
+                                Color.White.copy(alpha = plusFlashAlpha.value * 0.70f),
+                                Color.White.copy(alpha = plusFlashAlpha.value * 0.25f),
                                 Color.Transparent,
                             ),
                             center = plusCenter,
-                            radius = 16f * unit,
+                            radius = 15f * unit,
                         ),
-                        radius = 16f * unit,
+                        radius = 15f * unit,
                         center = plusCenter,
                     )
                 }
 
-                // 4. Thick, bold, pill-shaped white '+' tucked underneath the blue tip
+                // Exact chubby pill-shaped white '+' (span = 14.2 * unit, girth = 5.8 * unit)
                 if (plusScale.value > 0.01f) {
                     scale(scale = plusScale.value, pivot = plusCenter) {
                         rotate(degrees = plusRotation.value, pivot = plusCenter) {
                             drawPillPlus(
                                 center = plusCenter,
-                                armLength = 18.6f * unit,
-                                thickness = 6.4f * unit,
+                                armLength = 14.2f * unit,
+                                thickness = 5.8f * unit,
                                 color = Color.White,
                             )
                         }
@@ -343,7 +412,7 @@ fun GeminiBootAnimation(
                         SpanStyle(
                             color = Color(0xFFE8EAED),
                             fontWeight = FontWeight.Medium,
-                        )
+                        ),
                     ) {
                         append("Gemini")
                     }
@@ -351,7 +420,7 @@ fun GeminiBootAnimation(
                         SpanStyle(
                             color = Color.White,
                             fontWeight = FontWeight.ExtraBold,
-                        )
+                        ),
                     ) {
                         append("+")
                     }
@@ -367,14 +436,14 @@ fun GeminiBootAnimation(
 
             Spacer(modifier = Modifier.height(22.dp))
 
-            // Sleek animated 4-color energy ribbon (no boring text!)
+            // Sleek monochrome-to-spectrum shimmer ribbon on pitch black
             Box(
                 modifier = Modifier
                     .width(96.dp)
                     .height(3.5.dp)
                     .clip(CircleShape)
                     .graphicsLayer { alpha = titleAlpha.value * 0.9f }
-                    .background(Color.White.copy(alpha = 0.12f)),
+                    .background(Color.White.copy(alpha = 0.14f)),
             ) {
                 Canvas(modifier = Modifier.fillMaxSize()) {
                     val bandWidth = size.width * 0.62f
@@ -383,10 +452,9 @@ fun GeminiBootAnimation(
                         brush = Brush.horizontalGradient(
                             colors = listOf(
                                 Color.Transparent,
-                                BootGeminiRed,
-                                BootGeminiYellow,
-                                BootGeminiGreen,
-                                BootGeminiBlue,
+                                Color.White.copy(alpha = 0.85f),
+                                Color.White,
+                                Color.White.copy(alpha = 0.85f),
                                 Color.Transparent,
                             ),
                             startX = startX,
@@ -400,50 +468,55 @@ fun GeminiBootAnimation(
     }
 }
 
-private fun DrawScope.drawGeminiFourColorSpark(
+private fun buildStarPath(
+    center: Offset,
+    radius: Float,
+    k: Float,
+    c: Float,
+): Path {
+    val cx = center.x
+    val cy = center.y
+    val kr = k * radius
+    val cr = c * radius
+    return Path().apply {
+        moveTo(cx, cy - radius)
+        cubicTo(
+            cx + kr, cy - cr,
+            cx + cr, cy - kr,
+            cx + radius, cy,
+        )
+        cubicTo(
+            cx + cr, cy + kr,
+            cx + kr, cy + cr,
+            cx, cy + radius,
+        )
+        cubicTo(
+            cx - kr, cy + cr,
+            cx - cr, cy + kr,
+            cx - radius, cy,
+        )
+        cubicTo(
+            cx - cr, cy - kr,
+            cx - kr, cy - cr,
+            cx, cy - radius,
+        )
+        close()
+    }
+}
+
+private fun DrawScope.drawGeminiFourColorFill(
+    starPath: Path,
     center: Offset,
     radius: Float,
     alpha: Float,
 ) {
-    // Matches the exact softened 4-pointed star geometry of ic_launcher_foreground.xml
     val s = radius / 25.0f
     val cx = center.x
     val cy = center.y
-
-    val sparkPath = Path().apply {
-        moveTo(cx - 0.82f * s, cy - 23.60f * s)
-        quadraticTo(cx, cy - 26.40f * s, cx + 0.82f * s, cy - 23.60f * s)
-        cubicTo(
-            cx + 4.92f * s, cy - 9.72f * s,
-            cx + 9.72f * s, cy - 4.92f * s,
-            cx + 23.60f * s, cy - 0.82f * s,
-        )
-        quadraticTo(cx + 26.40f * s, cy, cx + 23.60f * s, cy + 0.82f * s)
-        cubicTo(
-            cx + 9.72f * s, cy + 4.92f * s,
-            cx + 4.92f * s, cy + 9.72f * s,
-            cx + 0.82f * s, cy + 23.60f * s,
-        )
-        quadraticTo(cx, cy + 26.40f * s, cx - 0.82f * s, cy + 23.60f * s)
-        cubicTo(
-            cx - 4.92f * s, cy + 9.72f * s,
-            cx - 9.72f * s, cy + 4.92f * s,
-            cx - 23.60f * s, cy + 0.82f * s,
-        )
-        quadraticTo(cx - 26.40f * s, cy, cx - 23.60f * s, cy - 0.82f * s)
-        cubicTo(
-            cx - 9.72f * s, cy - 4.92f * s,
-            cx - 4.92f * s, cy - 9.72f * s,
-            cx - 0.82f * s, cy - 23.60f * s,
-        )
-        close()
-    }
-
     val boxTopLeft = Offset(cx - 27f * s, cy - 27f * s)
     val boxSize = Size(54f * s, 54f * s)
 
-    clipPath(sparkPath) {
-        // Dominant Google Blue base spanning right tip and center
+    clipPath(starPath) {
         drawRect(
             brush = Brush.linearGradient(
                 colors = listOf(BootGeminiBlueCore.copy(alpha = alpha), BootGeminiBlue.copy(alpha = alpha)),
@@ -453,7 +526,6 @@ private fun DrawScope.drawGeminiFourColorSpark(
             topLeft = boxTopLeft,
             size = boxSize,
         )
-        // Google Red top tip
         drawRect(
             brush = Brush.radialGradient(
                 colorStops = arrayOf(
@@ -467,7 +539,6 @@ private fun DrawScope.drawGeminiFourColorSpark(
             topLeft = boxTopLeft,
             size = boxSize,
         )
-        // Google Green bottom tip
         drawRect(
             brush = Brush.radialGradient(
                 colorStops = arrayOf(
@@ -481,7 +552,6 @@ private fun DrawScope.drawGeminiFourColorSpark(
             topLeft = boxTopLeft,
             size = boxSize,
         )
-        // Google Yellow left tip
         drawRect(
             brush = Brush.radialGradient(
                 colorStops = arrayOf(
@@ -505,14 +575,12 @@ private fun DrawScope.drawPillPlus(
     color: Color,
 ) {
     val pillRadius = CornerRadius(thickness / 2f, thickness / 2f)
-    // Horizontal pill bar
     drawRoundRect(
         color = color,
         topLeft = Offset(center.x - armLength / 2f, center.y - thickness / 2f),
         size = Size(armLength, thickness),
         cornerRadius = pillRadius,
     )
-    // Vertical pill bar
     drawRoundRect(
         color = color,
         topLeft = Offset(center.x - thickness / 2f, center.y - armLength / 2f),

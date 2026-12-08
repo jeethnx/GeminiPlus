@@ -4,15 +4,21 @@
     android:height="108dp"
     android:viewportWidth="108"
     android:viewportHeight="108">
-    <!-- Gemini spark -->
+
+    <!-- Hollow star outline centerline for Material You themed monochrome icons (girth = 5.78dp) -->
     <path
-        android:fillColor="#FFFFFFFF"
-        android:pathData="M48.68,26.90 Q49.50,24.10 50.32,26.90 C54.42,40.78 59.22,45.58 73.10,49.68 Q75.90,50.50 73.10,51.32 C59.22,55.42 54.42,60.22 50.32,74.10 Q49.50,76.90 48.68,74.10 C44.58,60.22 39.78,55.42 25.90,51.32 Q23.10,50.50 25.90,49.68 C39.78,45.58 44.58,40.78 48.68,26.90 Z" />
-    <!-- Thick, bold, pill-shaped '+' underneath the right tip -->
+        android:fillColor="@android:color/transparent"
+        android:pathData="M52.60,29.21 C56.45,41.75 64.15,49.45 76.69,53.30 C64.15,57.15 56.45,64.85 52.60,77.39 C48.75,64.85 41.05,57.15 28.51,53.30 C41.05,49.45 48.75,41.75 52.60,29.21 Z"
+        android:strokeColor="#FF000000"
+        android:strokeLineCap="round"
+        android:strokeLineJoin="round"
+        android:strokeWidth="5.78" />
+
+    <!-- Chubby rounded '+' -->
     <path
-        android:fillColor="#FFFFFFFF"
-        android:pathData="M63.4,65.3 H75.6 A3.2,3.2 0 0,1 75.6,71.7 H63.4 A3.2,3.2 0 0,1 63.4,65.3 Z" />
+        android:fillColor="#FF000000"
+        android:pathData="M68.70,69.80 H77.10 A2.90,2.90 0 0,1 77.10,75.60 H68.70 A2.90,2.90 0 0,1 68.70,69.80 Z" />
     <path
-        android:fillColor="#FFFFFFFF"
-        android:pathData="M66.3,62.4 A3.2,3.2 0 0,1 72.7,62.4 V74.6 A3.2,3.2 0 0,1 66.3,74.6 Z" />
+        android:fillColor="#FF000000"
+        android:pathData="M70.00,68.50 A2.90,2.90 0 0,1 75.80,68.50 V76.90 A2.90,2.90 0 0,1 70.00,76.90 Z" />
 </vector>
