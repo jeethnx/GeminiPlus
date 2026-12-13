@@ -8,23 +8,17 @@ import android.content.ActivityNotFoundException
 import android.content.Context
 import android.content.ContextWrapper
 import android.content.Intent
+import android.content.pm.ApplicationInfo
 import android.content.pm.PackageManager
 import android.graphics.Bitmap
-import android.graphics.Rect
 import android.net.Uri
-import android.os.Build
 import android.os.Bundle
 import android.os.Environment
 import android.os.Handler
-import android.os.HandlerThread
 import android.os.Looper
 import android.os.Message
-import android.os.SystemClock
 import android.provider.MediaStore
-import android.view.MotionEvent
-import android.view.PixelCopy
 import android.view.ViewGroup
-import android.view.Window
 import android.webkit.CookieManager
 import android.webkit.JavascriptInterface
 import android.webkit.PermissionRequest
@@ -41,6 +35,7 @@ import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -86,10 +81,9 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.FilterQuality
-import androidx.compose.ui.graphics.ImageBitmap
-import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.platform.LocalContext
@@ -103,7 +97,6 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.tooling.preview.Devices
 import androidx.compose.ui.tooling.preview.Preview
-import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.content.ContextCompat
@@ -119,15 +112,14 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.android.gemini.ui.theme.GeminiTheme
 import kotlinx.coroutines.delay
 import java.io.File
-import kotlin.math.roundToInt
 
-private data class LiveEdgeFrames(
-    val topStrip: ImageBitmap? = null,
-    val bottomStrip: ImageBitmap? = null,
+private data class StructuralEdgeColors(
     val topColor: Color? = null,
     val bottomColor: Color? = null,
-    val leftColor: Color? = null,
-    val rightColor: Color? = null,
+    val navColor: Color? = null,
+    val navStartFraction: Float = 0f,
+    val navEndFraction: Float = 0f,
+    val bottomMatchesSheet: Boolean = false,
 )
 
 @Composable
@@ -150,7 +142,7 @@ fun GeminiWebScreen(
     var hasCommittedFirstPage by rememberSaveable { mutableStateOf(false) }
     var bootIntroFinished by rememberSaveable { mutableStateOf(false) }
     var errorDescription by remember { mutableStateOf<String?>(null) }
-    var liveFrames by remember { mutableStateOf(LiveEdgeFrames()) }
+    var edgeColors by remember { mutableStateOf(StructuralEdgeColors()) }
 
     var pendingFileCallback by remember { mutableStateOf<ValueCallback<Array<Uri>>?>(null) }
     var pendingCameraUri by remember { mutableStateOf<Uri?>(null) }
@@ -159,25 +151,9 @@ fun GeminiWebScreen(
     val showBootAnimation = (!hasCommittedFirstPage || !bootIntroFinished) &&
         errorDescription == null
 
-    val edgeSampler = remember(context) {
-        EdgeFrameSampler(
-            windowProvider = { context.findActivity()?.window },
-            onSampled = { topBmp, bottomBmp, topAvg, bottomAvg, leftEdge, rightEdge ->
-                liveFrames = liveFrames.copy(
-                    topStrip = topBmp ?: liveFrames.topStrip,
-                    bottomStrip = bottomBmp ?: liveFrames.bottomStrip,
-                    topColor = topAvg ?: liveFrames.topColor,
-                    bottomColor = bottomAvg ?: liveFrames.bottomColor,
-                    leftColor = leftEdge ?: liveFrames.leftColor,
-                    rightColor = rightEdge ?: liveFrames.rightColor,
-                )
-            },
-        )
-    }
-
-    // Measure system bar & cutout frame sizes so our live edge strips fill the exact upper
-    // (status bar + cutout) and lower (gesture nav bar / foldable Taskbar / cutout) frames
-    // seamlessly around the WebView across phones, foldables, tablets, and multi-window.
+    // Measure system bar & cutout frame sizes so our edge background frames fill the exact
+    // upper (status bar + cutout) and lower (gesture nav bar / foldable Taskbar / cutout)
+    // regions around the WebView across phones, foldables, tablets, and multi-window.
     val topInsetPx = WindowInsets.statusBars.union(WindowInsets.displayCutout).getTop(density)
     val navBottomPx = WindowInsets.navigationBars.union(WindowInsets.displayCutout).getBottom(density)
     val sideInsets = WindowInsets.displayCutout.union(WindowInsets.navigationBars)
@@ -189,13 +165,29 @@ fun GeminiWebScreen(
     val leftFrameDp = with(density) { leftInsetPx.toDp() }
     val rightFrameDp = with(density) { rightInsetPx.toDp() }
 
-    val topFallbackColor = liveFrames.topColor ?: fallbackSurfaceColor
-    val bottomFallbackColor = liveFrames.bottomColor ?: topFallbackColor
-    var lastAppliedWebViewBgArgb by remember { mutableIntStateOf(topFallbackColor.toArgb()) }
+    val topTargetColor = edgeColors.topColor ?: fallbackSurfaceColor
+    val bottomTargetColor = edgeColors.bottomColor ?: topTargetColor
+    val navTargetColor = edgeColors.navColor ?: topTargetColor
 
-    // Sample the rendered WebView edge pixels right after the boot animation finishes
-    // revealing the page, and whenever the screen system bar/cutout insets or posture change
-    // (e.g. rotation, folding/unfolding, or multi-window resize).
+    val animatedTopColor by animateColorAsState(
+        targetValue = topTargetColor,
+        animationSpec = tween(durationMillis = 120),
+        label = "topEdgeColor",
+    )
+    val animatedBottomColor by animateColorAsState(
+        targetValue = bottomTargetColor,
+        animationSpec = tween(durationMillis = 120),
+        label = "bottomEdgeColor",
+    )
+    val animatedNavColor by animateColorAsState(
+        targetValue = navTargetColor,
+        animationSpec = tween(durationMillis = 120),
+        label = "navEdgeColor",
+    )
+    var lastAppliedWebViewBgArgb by remember { mutableIntStateOf(topTargetColor.toArgb()) }
+
+    // Re-sync structural background colors and adaptive sidebar enhancements after boot
+    // animation dismissal and across fold/unfold, rotation, inset, or multi-window changes.
     LaunchedEffect(
         showBootAnimation,
         errorDescription,
@@ -205,31 +197,28 @@ fun GeminiWebScreen(
         rightInsetPx,
         windowContainerSize,
     ) {
-        edgeSampler.enabled = !showBootAnimation && errorDescription == null
         if (!showBootAnimation && errorDescription == null) {
             webViewRef?.let { wv ->
-                delay(40)
-                edgeSampler.requestSample(wv, force = true)
-                delay(240)
-                edgeSampler.requestSample(wv, force = true)
-                delay(420)
-                edgeSampler.requestSample(wv, force = true)
+                syncWebViewEnhancementsAndEdges(wv)
+                delay(180)
+                syncWebViewEnhancementsAndEdges(wv)
+                delay(320)
+                syncWebViewEnhancementsAndEdges(wv)
+                delay(450)
+                syncWebViewEnhancementsAndEdges(wv)
             }
         }
     }
 
     // Auto-adapt status bar and navigation bar icon colors independently to match the
-    // exact live luminance of the upper and lower frames on every screen state.
-    val lightStatusIcons = if (showBootAnimation) {
-        false
-    } else {
-        topFallbackColor.luminance() > 0.5f
-    }
-    val lightNavIcons = if (showBootAnimation) {
-        false
-    } else {
-        bottomFallbackColor.luminance() > 0.5f
-    }
+    // true structural background luminance of the upper and lower bars on every screen state.
+    val navSpan = (edgeColors.navEndFraction - edgeColors.navStartFraction).coerceIn(0f, 1f)
+    val dominantTopColor = if (navSpan > 0.55f) animatedNavColor else animatedTopColor
+    val dominantBottomColor =
+        if (!edgeColors.bottomMatchesSheet && navSpan > 0.55f) animatedNavColor else animatedBottomColor
+
+    val lightStatusIcons = !showBootAnimation && dominantTopColor.luminance() > 0.5f
+    val lightNavIcons = !showBootAnimation && dominantBottomColor.luminance() > 0.5f
     LaunchedEffect(lightStatusIcons, lightNavIcons) {
         val window = context.findActivity()?.window ?: return@LaunchedEffect
         WindowCompat.getInsetsController(window, view).apply {
@@ -284,7 +273,7 @@ fun GeminiWebScreen(
             canGoBack = wv.canGoBack()
             wv.postDelayed({
                 canGoBack = wv.canGoBack()
-                edgeSampler.requestBurst(wv)
+                syncWebViewEnhancementsAndEdges(wv)
             }, 150)
         } else {
             canGoBack = false
@@ -297,7 +286,7 @@ fun GeminiWebScreen(
             when (event) {
                 Lifecycle.Event.ON_RESUME -> {
                     wv.onResume()
-                    edgeSampler.requestBurst(wv)
+                    syncWebViewEnhancementsAndEdges(wv)
                 }
                 Lifecycle.Event.ON_PAUSE -> {
                     wv.onPause()
@@ -318,7 +307,6 @@ fun GeminiWebScreen(
 
     DisposableEffect(Unit) {
         onDispose {
-            edgeSampler.release()
             pendingFileCallback?.onReceiveValue(null)
             pendingFileCallback = null
             pendingWebPermissionRequest?.deny()
@@ -338,14 +326,16 @@ fun GeminiWebScreen(
     Box(
         modifier = modifier
             .fillMaxSize()
-            .background(topFallbackColor)
+            .background(animatedTopColor)
     ) {
-        // Upper frame (status bar & camera cutout): mirrors the exact live top pixel row
-        // of the WebView (including horizontal splits like the open sidebar or gradients).
+        // Upper frame (status bar & camera cutout): tracks strictly structural page + open
+        // sidebar background colors, never scrolled text, lines, or response cards.
         if (topFrameDp > 0.dp) {
-            EdgeStripFrame(
-                strip = liveFrames.topStrip,
-                fallbackColor = topFallbackColor,
+            EdgeBackgroundFrame(
+                baseColor = animatedTopColor,
+                navColor = animatedNavColor,
+                navStartFraction = edgeColors.navStartFraction,
+                navEndFraction = edgeColors.navEndFraction,
                 modifier = Modifier
                     .fillMaxWidth()
                     .height(topFrameDp)
@@ -353,12 +343,14 @@ fun GeminiWebScreen(
             )
         }
 
-        // Lower frame (gesture navigation bar): mirrors the exact live bottom pixel row
-        // of the WebView (including bottom blue glows, bottom sheets, and open sidebar splits).
+        // Lower frame (gesture navigation bar / foldable taskbar): tracks strictly structural
+        // page + open sidebar or bottom-sheet background colors.
         if (bottomFrameDp > 0.dp) {
-            EdgeStripFrame(
-                strip = liveFrames.bottomStrip,
-                fallbackColor = bottomFallbackColor,
+            EdgeBackgroundFrame(
+                baseColor = animatedBottomColor,
+                navColor = animatedNavColor,
+                navStartFraction = if (edgeColors.bottomMatchesSheet) 0f else edgeColors.navStartFraction,
+                navEndFraction = if (edgeColors.bottomMatchesSheet) 0f else edgeColors.navEndFraction,
                 modifier = Modifier
                     .fillMaxWidth()
                     .height(bottomFrameDp)
@@ -368,21 +360,33 @@ fun GeminiWebScreen(
 
         // Side cutout frames in landscape mode
         if (leftFrameDp > 0.dp) {
+            val leftCutoutColor =
+                if (edgeColors.navStartFraction <= 0.01f && edgeColors.navEndFraction > 0.02f) {
+                    animatedNavColor
+                } else {
+                    animatedTopColor
+                }
             Box(
                 modifier = Modifier
                     .fillMaxHeight()
                     .width(leftFrameDp)
                     .align(Alignment.CenterStart)
-                    .background(liveFrames.leftColor ?: topFallbackColor)
+                    .background(leftCutoutColor)
             )
         }
         if (rightFrameDp > 0.dp) {
+            val rightCutoutColor =
+                if (edgeColors.navEndFraction >= 0.99f && navSpan > 0.02f) {
+                    animatedNavColor
+                } else {
+                    animatedTopColor
+                }
             Box(
                 modifier = Modifier
                     .fillMaxHeight()
                     .width(rightFrameDp)
                     .align(Alignment.CenterEnd)
-                    .background(liveFrames.rightColor ?: topFallbackColor)
+                    .background(rightCutoutColor)
             )
         }
 
@@ -398,8 +402,7 @@ fun GeminiWebScreen(
                     context = ctx,
                     initialUrl = initialUrl,
                     savedState = webViewStateBundle.takeIf { !it.isEmpty },
-                    backgroundColorArgb = topFallbackColor.toArgb(),
-                    edgeSampler = edgeSampler,
+                    backgroundColorArgb = topTargetColor.toArgb(),
                     onOpenInExternalBrowser = {
                         openInBrowser(ctx, GeminiUrlPolicy.GEMINI_HOME_URL)
                     },
@@ -412,31 +415,18 @@ fun GeminiWebScreen(
                     onPageStarted = {
                         errorDescription = null
                     },
-                    onPageCommitVisible = { viewInstance ->
+                    onPageCommitVisible = {
                         hasCommittedFirstPage = true
-                        edgeSampler.requestBurst(viewInstance)
                     },
                     onPageFinished = { viewInstance ->
                         canGoBack = viewInstance.canGoBack()
                         hasCommittedFirstPage = true
-                        edgeSampler.requestBurst(viewInstance)
                     },
                     onNavigationStateChanged = { backAvailable ->
                         canGoBack = backAvailable
                     },
-                    onJsEdgeColorsChanged = { topColor, bottomColor ->
-                        // Use JS-reported colors as instant fallback before/between GPU samples
-                        if (liveFrames.topStrip == null) {
-                            liveFrames = liveFrames.copy(
-                                topColor = topColor,
-                                bottomColor = bottomColor,
-                                leftColor = topColor,
-                                rightColor = topColor,
-                            )
-                        }
-                    },
-                    onVisualStateChanged = { viewInstance ->
-                        edgeSampler.requestBurst(viewInstance)
+                    onJsEdgeColorsChanged = { updated ->
+                        edgeColors = updated
                     },
                     onMainFrameError = { description ->
                         hasCommittedFirstPage = true
@@ -490,7 +480,7 @@ fun GeminiWebScreen(
                 }
             },
             update = { webView ->
-                val bgArgb = topFallbackColor.toArgb()
+                val bgArgb = topTargetColor.toArgb()
                 if (lastAppliedWebViewBgArgb != bgArgb) {
                     lastAppliedWebViewBgArgb = bgArgb
                     webView.setBackgroundColor(bgArgb)
@@ -546,174 +536,27 @@ fun GeminiWebScreen(
 }
 
 @Composable
-private fun EdgeStripFrame(
-    strip: ImageBitmap?,
-    fallbackColor: Color,
+private fun EdgeBackgroundFrame(
+    baseColor: Color,
+    navColor: Color,
+    navStartFraction: Float,
+    navEndFraction: Float,
     modifier: Modifier = Modifier,
 ) {
     Canvas(modifier = modifier) {
-        drawRect(color = fallbackColor)
-        if (strip != null && size.width >= 1f && size.height >= 1f) {
-            drawImage(
-                image = strip,
-                dstSize = IntSize(
-                    width = size.width.roundToInt().coerceAtLeast(1),
-                    height = size.height.roundToInt().coerceAtLeast(1),
-                ),
-                filterQuality = FilterQuality.Low,
+        drawRect(color = baseColor)
+        val start = navStartFraction.coerceIn(0f, 1f)
+        val end = navEndFraction.coerceIn(start, 1f)
+        val span = end - start
+        if (span > 0.005f && size.width >= 1f && size.height >= 1f) {
+            val leftPx = start * size.width
+            val widthPx = span * size.width
+            drawRect(
+                color = navColor,
+                topLeft = Offset(leftPx, 0f),
+                size = Size(widthPx, size.height),
             )
         }
-    }
-}
-
-private class EdgeFrameSampler(
-    private val windowProvider: () -> Window?,
-    private val onSampled: (
-        topStrip: ImageBitmap?,
-        bottomStrip: ImageBitmap?,
-        topAvg: Color?,
-        bottomAvg: Color?,
-        leftEdge: Color?,
-        rightEdge: Color?,
-    ) -> Unit,
-) {
-    private val mainHandler = Handler(Looper.getMainLooper())
-    private val copyThread = HandlerThread("GeminiEdgeSampler").apply { start() }
-    private val copyHandler = Handler(copyThread.looper)
-
-    @Volatile
-    var enabled: Boolean = false
-
-    @Volatile
-    private var released: Boolean = false
-
-    private var lastSampleElapsedMs: Long = 0L
-    private val pendingBurstRunnables = mutableListOf<Runnable>()
-
-    fun requestBurst(webView: WebView) {
-        if (released || !enabled) return
-        clearPendingBursts()
-        requestSample(webView, force = false)
-        val delays = longArrayOf(90L, 220L, 420L, 700L)
-        for (delayMs in delays) {
-            val task = Runnable { requestSample(webView, force = true) }
-            pendingBurstRunnables.add(task)
-            mainHandler.postDelayed(task, delayMs)
-        }
-    }
-
-    fun requestSample(webView: WebView, force: Boolean) {
-        if (released || !enabled) return
-        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return
-        val now = SystemClock.uptimeMillis()
-        if (!force && now - lastSampleElapsedMs < 55L) return
-        lastSampleElapsedMs = now
-
-        val window = windowProvider() ?: return
-        val decor = window.decorView
-        if (!webView.isAttachedToWindow || webView.width < 16 || webView.height < 16) return
-        if (decor.width <= 0 || decor.height <= 0) return
-
-        val loc = IntArray(2)
-        webView.getLocationInWindow(loc)
-        val left = loc[0].coerceIn(0, decor.width - 1)
-        val right = (loc[0] + webView.width).coerceIn(left + 1, decor.width)
-        val topY = (loc[1] + 2).coerceIn(0, decor.height - 2)
-        val bottomY = (loc[1] + webView.height - 3).coerceIn(0, decor.height - 2)
-
-        val topRect = Rect(left, topY, right, topY + 1)
-        val bottomRect = Rect(left, bottomY, right, bottomY + 1)
-        if (topRect.isEmpty || bottomRect.isEmpty) return
-
-        val topBitmap = Bitmap.createBitmap(SAMPLE_WIDTH, 1, Bitmap.Config.ARGB_8888)
-        val bottomBitmap = Bitmap.createBitmap(SAMPLE_WIDTH, 1, Bitmap.Config.ARGB_8888)
-
-        var topDone = false
-        var bottomDone = false
-        var topSuccess = false
-        var bottomSuccess = false
-
-        fun finishIfReady() {
-            if (!topDone || !bottomDone || released) return
-            val topImg = if (topSuccess) topBitmap.asImageBitmap() else null
-            val bottomImg = if (bottomSuccess) bottomBitmap.asImageBitmap() else null
-            val topAvg = if (topSuccess) computeAverageColor(topBitmap) else null
-            val bottomAvg = if (bottomSuccess) computeAverageColor(bottomBitmap) else null
-            val leftEdge = if (topSuccess) Color(topBitmap.getPixel(0, 0)) else null
-            val rightEdge = if (topSuccess) Color(topBitmap.getPixel(SAMPLE_WIDTH - 1, 0)) else null
-
-            if (topImg != null || bottomImg != null) {
-                mainHandler.post {
-                    if (!released && enabled) {
-                        onSampled(topImg, bottomImg, topAvg, bottomAvg, leftEdge, rightEdge)
-                    }
-                }
-            }
-        }
-
-        try {
-            PixelCopy.request(
-                window,
-                topRect,
-                topBitmap,
-                { result ->
-                    topSuccess = result == PixelCopy.SUCCESS
-                    topDone = true
-                    finishIfReady()
-                },
-                copyHandler,
-            )
-            PixelCopy.request(
-                window,
-                bottomRect,
-                bottomBitmap,
-                { result ->
-                    bottomSuccess = result == PixelCopy.SUCCESS
-                    bottomDone = true
-                    finishIfReady()
-                },
-                copyHandler,
-            )
-        } catch (_: Exception) {
-            // Window surface may not be ready yet during activity transitions.
-        }
-    }
-
-    private fun computeAverageColor(strip: Bitmap): Color {
-        var rSum = 0L
-        var gSum = 0L
-        var bSum = 0L
-        val count = strip.width
-        for (x in 0 until count) {
-            val pixel = strip.getPixel(x, 0)
-            rSum += android.graphics.Color.red(pixel)
-            gSum += android.graphics.Color.green(pixel)
-            bSum += android.graphics.Color.blue(pixel)
-        }
-        return Color(
-            red = (rSum / count).toInt().coerceIn(0, 255) / 255f,
-            green = (gSum / count).toInt().coerceIn(0, 255) / 255f,
-            blue = (bSum / count).toInt().coerceIn(0, 255) / 255f,
-            alpha = 1f,
-        )
-    }
-
-    private fun clearPendingBursts() {
-        for (task in pendingBurstRunnables) {
-            mainHandler.removeCallbacks(task)
-        }
-        pendingBurstRunnables.clear()
-    }
-
-    fun release() {
-        released = true
-        enabled = false
-        clearPendingBursts()
-        copyThread.quitSafely()
-    }
-
-    companion object {
-        private const val SAMPLE_WIDTH = 128
     }
 }
 
@@ -721,13 +564,13 @@ private const val JS_BRIDGE_NAME = "GeminiPlusBridge"
 
 private class GeminiPlusJsBridge(
     private val webViewProvider: () -> WebView?,
-    private val onEdgeColorsChanged: (Color, Color) -> Unit,
-    private val onVisualStateChanged: (WebView) -> Unit,
+    private val onEdgeColorsChanged: (StructuralEdgeColors) -> Unit,
     private val onHistoryChanged: (Boolean) -> Unit,
     private val onOpenInExternalBrowser: () -> Unit,
 ) {
     private val mainHandler = Handler(Looper.getMainLooper())
 
+    @Suppress("unused")
     @JavascriptInterface
     fun onEdgeColorsChanged(
         topR: Int,
@@ -736,40 +579,56 @@ private class GeminiPlusJsBridge(
         bottomR: Int,
         bottomG: Int,
         bottomB: Int,
+        navR: Int,
+        navG: Int,
+        navB: Int,
+        navStartFraction: Float,
+        navEndFraction: Float,
+        bottomMatchesSheet: Boolean,
     ) {
-        val topColor = Color(
-            red = topR.coerceIn(0, 255) / 255f,
-            green = topG.coerceIn(0, 255) / 255f,
-            blue = topB.coerceIn(0, 255) / 255f,
-            alpha = 1f,
-        )
-        val bottomColor = Color(
-            red = bottomR.coerceIn(0, 255) / 255f,
-            green = bottomG.coerceIn(0, 255) / 255f,
-            blue = bottomB.coerceIn(0, 255) / 255f,
-            alpha = 1f,
+        val updated = StructuralEdgeColors(
+            topColor = Color(
+                red = topR.coerceIn(0, 255) / 255f,
+                green = topG.coerceIn(0, 255) / 255f,
+                blue = topB.coerceIn(0, 255) / 255f,
+                alpha = 1f,
+            ),
+            bottomColor = Color(
+                red = bottomR.coerceIn(0, 255) / 255f,
+                green = bottomG.coerceIn(0, 255) / 255f,
+                blue = bottomB.coerceIn(0, 255) / 255f,
+                alpha = 1f,
+            ),
+            navColor = Color(
+                red = navR.coerceIn(0, 255) / 255f,
+                green = navG.coerceIn(0, 255) / 255f,
+                blue = navB.coerceIn(0, 255) / 255f,
+                alpha = 1f,
+            ),
+            navStartFraction = navStartFraction.coerceIn(0f, 1f),
+            navEndFraction = navEndFraction.coerceIn(0f, 1f),
+            bottomMatchesSheet = bottomMatchesSheet,
         )
         mainHandler.post {
-            onEdgeColorsChanged(topColor, bottomColor)
+            onEdgeColorsChanged(updated)
         }
     }
 
+    @Suppress("unused")
     @JavascriptInterface
     fun onVisualStateChanged() {
-        mainHandler.post {
-            webViewProvider()?.let { wv -> onVisualStateChanged(wv) }
-        }
+        // Edge updates are pushed directly via onEdgeColorsChanged from structural containers.
     }
 
+    @Suppress("unused")
     @JavascriptInterface
     fun onHistoryChanged() {
         mainHandler.post {
-            val wv = webViewProvider()
-            onHistoryChanged(wv?.canGoBack() == true)
-            if (wv != null) onVisualStateChanged(wv)
+            onHistoryChanged(webViewProvider()?.canGoBack() == true)
         }
     }
 
+    @Suppress("unused")
     @JavascriptInterface
     fun reloadPage() {
         mainHandler.post {
@@ -786,25 +645,26 @@ private class GeminiPlusJsBridge(
     }
 }
 
-@SuppressLint("SetJavaScriptEnabled", "ClickableViewAccessibility")
+@SuppressLint("SetJavaScriptEnabled")
 private fun createConfiguredWebView(
     context: Context,
     initialUrl: String,
     savedState: Bundle?,
     backgroundColorArgb: Int,
-    edgeSampler: EdgeFrameSampler,
     onOpenInExternalBrowser: () -> Unit,
     onProgressChanged: (Int) -> Unit,
     onPageStarted: (String?) -> Unit,
     onPageCommitVisible: (WebView) -> Unit,
     onPageFinished: (WebView) -> Unit,
     onNavigationStateChanged: (Boolean) -> Unit,
-    onJsEdgeColorsChanged: (Color, Color) -> Unit,
-    onVisualStateChanged: (WebView) -> Unit,
+    onJsEdgeColorsChanged: (StructuralEdgeColors) -> Unit,
     onMainFrameError: (String) -> Unit,
     onShowFileChooser: (ValueCallback<Array<Uri>>, WebChromeClient.FileChooserParams?) -> Boolean,
     onWebPermissionRequest: (PermissionRequest) -> Unit,
 ): WebView {
+    if ((context.applicationInfo.flags and ApplicationInfo.FLAG_DEBUGGABLE) != 0) {
+        WebView.setWebContentsDebuggingEnabled(true)
+    }
     return WebView(context).apply {
         layoutParams = ViewGroup.LayoutParams(
             ViewGroup.LayoutParams.MATCH_PARENT,
@@ -850,21 +710,9 @@ private fun createConfiguredWebView(
             )
         }
 
-        // Non-consuming touch listener keeps upper/lower frames synced smoothly during
-        // sidebar drags, taps, bottom sheet slides, and scrolling.
-        setOnTouchListener { view, event ->
-            val wv = view as WebView
-            when (event.actionMasked) {
-                MotionEvent.ACTION_MOVE -> edgeSampler.requestSample(wv, force = false)
-                MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> edgeSampler.requestBurst(wv)
-            }
-            false
-        }
-
         val bridge = GeminiPlusJsBridge(
             webViewProvider = { this },
             onEdgeColorsChanged = onJsEdgeColorsChanged,
-            onVisualStateChanged = onVisualStateChanged,
             onHistoryChanged = onNavigationStateChanged,
             onOpenInExternalBrowser = onOpenInExternalBrowser,
         )
@@ -887,7 +735,6 @@ private fun createConfiguredWebView(
                 super.doUpdateVisitedHistory(view, url, isReload)
                 onNavigationStateChanged(view.canGoBack())
                 injectPageScripts(view, url)
-                edgeSampler.requestBurst(view)
             }
 
             override fun onPageStarted(view: WebView, url: String?, favicon: Bitmap?) {
@@ -974,6 +821,36 @@ private fun injectPageScripts(webView: WebView, url: String?) {
     if (GeminiUrlPolicy.isGeminiPage(url)) {
         webView.evaluateJavascript(GeminiWebScripts.SUPPRESS_APP_UPSELLS_SCRIPT, null)
         webView.evaluateJavascript(GeminiWebScripts.GEMINI_PLUS_UI_ENHANCEMENTS_SCRIPT, null)
+    }
+}
+
+private fun syncWebViewEnhancementsAndEdges(webView: WebView) {
+    val currentUrl = webView.url
+    if (GeminiUrlPolicy.isGeminiPage(currentUrl)) {
+        webView.evaluateJavascript(
+            """
+            (function() {
+                if (typeof window.__geminiPlusSyncEdges === 'function') {
+                    window.__geminiPlusSyncEdges(true);
+                }
+                if (typeof window.__geminiPlusRunEnhancements === 'function') {
+                    window.__geminiPlusRunEnhancements();
+                }
+            })();
+            """.trimIndent(),
+            null,
+        )
+    } else if (!currentUrl.isNullOrBlank() && currentUrl != "about:blank") {
+        webView.evaluateJavascript(
+            """
+            (function() {
+                if (typeof window.__geminiPlusSyncEdges === 'function') {
+                    window.__geminiPlusSyncEdges(true);
+                }
+            })();
+            """.trimIndent(),
+            null,
+        )
     }
 }
 

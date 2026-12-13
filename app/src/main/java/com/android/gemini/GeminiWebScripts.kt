@@ -3,39 +3,180 @@ package com.android.gemini
 internal object GeminiWebScripts {
 
     /**
-     * Tracks SPA history changes (for swipe-back gesture navigation) and notifies Android
-     * whenever the page's visual state changes (navigation, theme toggle, sidebar open/close,
-     * modal/sheet transitions) so the upper and lower system bar frames stay matched in real time.
+     * Tracks SPA history changes (for swipe-back gesture navigation) and extracts true
+     * structural container background colors (never scrolled text, divider lines, code blocks,
+     * or response cards) along with open sidebar bounds so Android system bars match the
+     * background cleanly across phones, foldables, and tablets.
      */
     const val CORE_SYNC_SCRIPT: String = """
         (function() {
             if (!document.documentElement) return;
-            function parseOpaqueRgb(colorStr) {
+            function parseRgba(colorStr) {
                 if (!colorStr || colorStr === 'transparent') return null;
                 var m = colorStr.match(/rgba?\(\s*(\d+)\s*,\s*(\d+)\s*,\s*(\d+)(?:\s*,\s*([0-9.]+))?\s*\)/i);
                 if (!m) return null;
                 var alpha = m[4] !== undefined ? parseFloat(m[4]) : 1;
-                if (isNaN(alpha) || alpha < 0.75) return null;
-                return [parseInt(m[1], 10), parseInt(m[2], 10), parseInt(m[3], 10)];
+                if (isNaN(alpha) || alpha <= 0.001) return null;
+                return [parseInt(m[1], 10), parseInt(m[2], 10), parseInt(m[3], 10), Math.min(1, Math.max(0, alpha))];
             }
 
-            function sampleEffectiveColorAt(x, y) {
-                var el = document.elementFromPoint(x, y);
-                while (el && el !== document) {
-                    var rgb = parseOpaqueRgb(window.getComputedStyle(el).backgroundColor);
-                    if (rgb) return rgb;
-                    el = el.parentElement;
-                }
-                var fallbacks = [
+            function blendOver(fg, bg) {
+                if (!fg) return bg;
+                if (!bg) return [fg[0], fg[1], fg[2]];
+                var a = fg[3] !== undefined ? fg[3] : 1;
+                if (a >= 0.999) return [fg[0], fg[1], fg[2]];
+                return [
+                    Math.round(fg[0] * a + bg[0] * (1 - a)),
+                    Math.round(fg[1] * a + bg[1] * (1 - a)),
+                    Math.round(fg[2] * a + bg[2] * (1 - a))
+                ];
+            }
+
+            function isVisibleEl(el) {
+                if (!el || !el.isConnected) return false;
+                var cs = window.getComputedStyle(el);
+                if (cs.display === 'none' || cs.visibility === 'hidden') return false;
+                var op = parseFloat(cs.opacity);
+                if (!isNaN(op) && op <= 0.01) return false;
+                var r = el.getBoundingClientRect();
+                return r.width > 0.5 && r.height > 0.5;
+            }
+
+            function resolveStructuralPageBg() {
+                // Start from outermost root background and layer structural shell containers only
+                // (never conversation messages, cards, code blocks, dividers, or prompt pills).
+                var rootFallbacks = [
+                    document.documentElement,
+                    document.body,
                     document.querySelector('chat-app'),
                     document.querySelector('bard-sidenav-container'),
-                    document.body,
-                    document.documentElement
+                    document.querySelector('mat-sidenav-content'),
+                    document.querySelector('main.chat-app')
                 ];
-                for (var i = 0; i < fallbacks.length; i++) {
-                    if (!fallbacks[i]) continue;
-                    var fRgb = parseOpaqueRgb(window.getComputedStyle(fallbacks[i]).backgroundColor);
-                    if (fRgb) return fRgb;
+                var base = null;
+                for (var i = 0; i < rootFallbacks.length; i++) {
+                    var el = rootFallbacks[i];
+                    if (!el) continue;
+                    var rgba = parseRgba(window.getComputedStyle(el).backgroundColor);
+                    if (!rgba) continue;
+                    if (rgba[3] >= 0.92) {
+                        base = [rgba[0], rgba[1], rgba[2]];
+                    } else if (base) {
+                        base = blendOver(rgba, base);
+                    }
+                }
+                if (!base) {
+                    var isDark = false;
+                    try {
+                        isDark = (document.body && /dark[-_ ]theme/i.test(document.body.className)) ||
+                            (window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches);
+                    } catch (_) {}
+                    base = isDark ? [19, 19, 20] : [255, 255, 255];
+                }
+                return base;
+            }
+
+            function isIgnoredContentNode(el, isOverlay) {
+                var tag = (el.tagName || '').toLowerCase();
+                if (/^(p|span|a|h[1-6]|strong|em|b|i|u|s|small|label|code|pre|blockquote|li|ul|ol|dl|dt|dd|table|thead|tbody|tr|td|th|hr|svg|path|img|video|picture|canvas|mat-icon|button|input|textarea|select|option)$/.test(tag)) {
+                    return true;
+                }
+                if (el.closest && el.closest('get-app-banner, .get-app-banner, .app-upsell-banner, mat-card, .mat-mdc-card, .code-block, .formatted-code-block-internal-container, message-content, model-response, user-query, user-query-content, .markdown, .response-content, .user-query-bubble-with-background, input-area-v2, rich-textarea')) {
+                    return true;
+                }
+                if (!isOverlay && el.closest && el.closest('infinite-scroller, .chat-history, .conversation-container, response-container, [class*="card"], [class*="bubble"], [class*="pill"], [class*="chip"]')) {
+                    return true;
+                }
+                return false;
+            }
+
+            function sampleEdgeBackgroundAt(x, y, baseBg, w, h) {
+                var color = [baseBg[0], baseBg[1], baseBg[2]];
+                var matchedBottomSheet = false;
+                if (typeof document.elementsFromPoint !== 'function') {
+                    return { rgb: color, bottomSheet: false };
+                }
+                var cx = Math.max(1, Math.min(w - 2, x));
+                var cy = Math.max(1, Math.min(h - 2, y));
+                var stack = document.elementsFromPoint(cx, cy);
+                for (var i = stack.length - 1; i >= 0; i--) {
+                    var el = stack[i];
+                    if (!isVisibleEl(el) || el.classList.contains('gemini-plus-hidden')) continue;
+                    // Sidebars are tracked as an independent horizontal split across [navStart..navEnd]
+                    if (el.closest && el.closest('mat-sidenav, bard-sidenav, side-navigation-content')) continue;
+
+                    var isBackdrop = !!(el.matches && el.matches('.mat-drawer-backdrop.mat-drawer-shown, .cdk-overlay-backdrop.cdk-overlay-backdrop-showing'));
+                    var isOverlay = isBackdrop || !!(el.closest && el.closest(
+                        '.cdk-overlay-container, .cdk-overlay-pane, mat-bottom-sheet-container, mat-dialog-container, [role="dialog"], [role="alertdialog"]'
+                    ));
+
+                    if (isIgnoredContentNode(el, isOverlay)) continue;
+
+                    var cs = window.getComputedStyle(el);
+                    var rgba = parseRgba(cs.backgroundColor);
+                    if (!rgba) continue;
+
+                    var r = el.getBoundingClientRect();
+                    if (isBackdrop) {
+                        if (r.width < w * 0.5 || r.height < h * 0.4) continue;
+                    } else if (isOverlay) {
+                        var isSheetOrDialog = !!(el.matches && el.matches('mat-bottom-sheet-container, mat-dialog-container, [role="dialog"], [role="alertdialog"]'));
+                        if (!isSheetOrDialog && (r.width < w * 0.45 || r.height < 36)) continue;
+                    } else {
+                        if (r.width < w * 0.55 || r.height < 36) continue;
+                    }
+
+                    var op = parseFloat(cs.opacity);
+                    var effAlpha = rgba[3] * (isNaN(op) ? 1 : Math.min(1, Math.max(0, op)));
+                    if (effAlpha <= 0.015) continue;
+
+                    color = blendOver([rgba[0], rgba[1], rgba[2], Math.min(1, effAlpha)], color);
+                    if (y > h * 0.5 && el.closest && el.closest('mat-bottom-sheet-container')) {
+                        matchedBottomSheet = true;
+                    }
+                }
+                return { rgb: color, bottomSheet: matchedBottomSheet };
+            }
+
+            function resolveBackdropOverlay(selector) {
+                var els = document.querySelectorAll(selector);
+                for (var i = 0; i < els.length; i++) {
+                    var el = els[i];
+                    if (!isVisibleEl(el) || el.classList.contains('gemini-plus-hidden')) continue;
+                    var cs = window.getComputedStyle(el);
+                    var rgba = parseRgba(cs.backgroundColor);
+                    if (!rgba) continue;
+                    var op = parseFloat(cs.opacity);
+                    var effAlpha = rgba[3] * (isNaN(op) ? 1 : op);
+                    if (effAlpha > 0.02) {
+                        return [rgba[0], rgba[1], rgba[2], Math.min(1, effAlpha)];
+                    }
+                }
+                return null;
+            }
+
+            function resolveVisibleSidebar(baseBg, w) {
+                var navSels = ['mat-sidenav', 'bard-sidenav', 'side-navigation-content'];
+                for (var i = 0; i < navSels.length; i++) {
+                    var nav = document.querySelector(navSels[i]);
+                    if (!isVisibleEl(nav)) continue;
+                    var r = nav.getBoundingClientRect();
+                    var visibleLeft = Math.max(0, r.left);
+                    var visibleRight = Math.min(w, r.right);
+                    var visibleW = visibleRight - visibleLeft;
+                    if (visibleW < 8) continue;
+
+                    var bgRgba = parseRgba(window.getComputedStyle(nav).backgroundColor);
+                    if (!bgRgba && navSels[i] !== 'side-navigation-content') {
+                        var inner = nav.querySelector('side-navigation-content, .sidenav-with-history-container');
+                        if (inner) bgRgba = parseRgba(window.getComputedStyle(inner).backgroundColor);
+                    }
+                    var navBg = bgRgba ? blendOver(bgRgba, baseBg) : baseBg;
+                    return {
+                        startFrac: Math.max(0, Math.min(1, visibleLeft / w)),
+                        endFrac: Math.max(0, Math.min(1, visibleRight / w)),
+                        bg: navBg
+                    };
                 }
                 return null;
             }
@@ -47,23 +188,53 @@ internal object GeminiWebScripts {
                     window.GeminiPlusBridge.onVisualStateChanged();
                 }
                 if (!window.GeminiPlusBridge.onEdgeColorsChanged) return;
+
                 var w = Math.max(window.innerWidth || 0, 1);
                 var h = Math.max(window.innerHeight || 0, 1);
-                var topRgb = sampleEffectiveColorAt(Math.floor(w * 0.5), 4) ||
-                    sampleEffectiveColorAt(Math.floor(w * 0.2), 4);
-                var bottomRgb = sampleEffectiveColorAt(Math.floor(w * 0.5), Math.max(h - 4, 0)) ||
-                    sampleEffectiveColorAt(Math.floor(w * 0.2), Math.max(h - 4, 0));
-                if (!topRgb && !bottomRgb) return;
-                topRgb = topRgb || bottomRgb;
-                bottomRgb = bottomRgb || topRgb;
-                var sig = topRgb.join(',') + '|' + bottomRgb.join(',');
+                var pageBg = resolveStructuralPageBg();
+                var navInfo = resolveVisibleSidebar(pageBg, w);
+                var navStart = navInfo ? navInfo.startFrac : 0;
+                var navEnd = navInfo ? navInfo.endFrac : 0;
+
+                // Sample outside any left-docked/open sidebar so exposed page + overlay backgrounds
+                // are measured accurately without letting sidebar surface bleed into the right side.
+                var sampleX = (navInfo && navEnd > 0.05 && navEnd < 0.92)
+                    ? Math.round(w * (navEnd + (1 - navEnd) * 0.5))
+                    : Math.round(w * 0.5);
+
+                var topSample = sampleEdgeBackgroundAt(sampleX, 3, pageBg, w, h);
+                var bottomSample = sampleEdgeBackgroundAt(sampleX, h - 4, pageBg, w, h);
+                var topRgb = topSample.rgb;
+                var bottomRgb = bottomSample.rgb;
+                var bottomMatchesSheet = bottomSample.bottomSheet;
+
+                var navRgb = navInfo ? navInfo.bg : topRgb;
+                var overlayScrim = resolveBackdropOverlay('.cdk-overlay-backdrop.cdk-overlay-backdrop-showing');
+                if (overlayScrim && navInfo) {
+                    navRgb = blendOver(overlayScrim, navRgb);
+                }
+
+                var sig = [
+                    topRgb.join(','),
+                    bottomRgb.join(','),
+                    navRgb.join(','),
+                    navStart.toFixed(3),
+                    navEnd.toFixed(3),
+                    bottomMatchesSheet ? '1' : '0'
+                ].join('|');
                 if (!force && sig === lastEdgeSig) return;
                 lastEdgeSig = sig;
                 window.GeminiPlusBridge.onEdgeColorsChanged(
                     topRgb[0], topRgb[1], topRgb[2],
-                    bottomRgb[0], bottomRgb[1], bottomRgb[2]
+                    bottomRgb[0], bottomRgb[1], bottomRgb[2],
+                    navRgb[0], navRgb[1], navRgb[2],
+                    navStart,
+                    navEnd,
+                    bottomMatchesSheet
                 );
             }
+
+            window.__geminiPlusSyncEdges = reportVisualState;
 
             if (window.__geminiPlusCoreInstalled) {
                 reportVisualState(true);
@@ -109,13 +280,14 @@ internal object GeminiWebScripts {
                     pendingForce = false;
                     syncTimer = null;
                     reportVisualState(f);
-                }, 150);
+                }, 90);
             }
 
             window.addEventListener('popstate', notifyHistoryChanged);
             window.addEventListener('hashchange', notifyHistoryChanged);
             window.addEventListener('resize', function() { scheduleSync(true); });
             window.addEventListener('transitionend', function() { scheduleSync(false); }, true);
+            document.addEventListener('scroll', function() { scheduleSync(false); }, { capture: true, passive: true });
 
             var observer = new MutationObserver(function(mutations) {
                 var hasNonEditorMutation = false;
@@ -135,8 +307,8 @@ internal object GeminiWebScripts {
             });
 
             reportVisualState(true);
-            setTimeout(function() { reportVisualState(true); }, 350);
-            setTimeout(function() { reportVisualState(true); }, 1000);
+            setTimeout(function() { reportVisualState(true); }, 250);
+            setTimeout(function() { reportVisualState(true); }, 700);
         })();
     """
 
@@ -158,6 +330,10 @@ internal object GeminiWebScripts {
                     'a[href*="gemini.google.com/download"],',
                     'a[href*="g.co/gemini/app"],',
                     'mobile-app-banner,',
+                    'get-app-banner,',
+                    '.get-app-banner,',
+                    '.app-upsell-banner,',
+                    '[data-test-id="get-app-banner"],',
                     'app-download-banner,',
                     'open-in-app-banner,',
                     'smart-app-banner,',
@@ -202,7 +378,7 @@ internal object GeminiWebScripts {
             window.__geminiPlusUpsellGuardInstalled = true;
 
             var upsellButtonRegex = /^(get|download|open|use|try|install|switch to|continue in)\s+(the\s+)?(gemini\s+)?app(\s+now)?$/i;
-            var upsellPhraseRegex = /(get the gemini app|download the gemini app|open in (the )?gemini app|continue in (the )?gemini app|use the gemini app|switch to the gemini app|better in the gemini app|get the app|download the app|open in app)/i;
+            var upsellPhraseRegex = /(get the gemini app|download the gemini app|open in (the )?gemini app|continue in (the )?gemini app|use the gemini app|switch to the gemini app|better in the gemini app|chat with gemini in an app|now available on google play|get the app|download the app|open in app)/i;
             var feedbackPhraseRegex = /(how satisfied are you|how would you rate|rate your experience|rate gemini|help (us )?improve gemini|help make gemini better|share (your )?feedback|give (us )?(your )?feedback|we'?d love your feedback|we value your feedback|tell us what you think|tell us about your experience|take a (quick |short )?survey|quick survey|send feedback to google|provide additional feedback|additional feedback|submit feedback|feedback submitted|thank you for your feedback|thanks for your feedback|your feedback helps)/i;
             var dismissButtonRegex = /^(continue (on|in) (the )?web|stay on (the )?web|use (the )?web|not now|no,? thanks|dismiss|maybe later|skip( survey)?|not interested|close)$/i;
 
@@ -467,18 +643,69 @@ internal object GeminiWebScripts {
                     '  height: 20px;',
                     '  display: block;',
                     '}',
+                    '.gp-footer-stack {',
+                    '  display: flex !important;',
+                    '  flex-direction: column !important;',
+                    '  align-items: stretch !important;',
+                    '  gap: 6px !important;',
+                    '  height: auto !important;',
+                    '  min-height: 0 !important;',
+                    '}',
+                    '#gemini-plus-open-browser-btn.gp-open-browser-standalone:not(.gp-rail-compact) {',
+                    '  display: flex !important;',
+                    '  align-items: center !important;',
+                    '  justify-content: center !important;',
+                    '  width: 100% !important;',
+                    '  max-width: 100% !important;',
+                    '  box-sizing: border-box !important;',
+                    '  height: 36px !important;',
+                    '  min-height: 36px !important;',
+                    '  margin: 0 !important;',
+                    '  padding: 0 14px !important;',
+                    '  border: none !important;',
+                    '  outline: none !important;',
+                    '  border-radius: 18px !important;',
+                    '  background: var(--gem-sys-color--surface-container, rgba(128, 128, 128, 0.14)) !important;',
+                    '  color: var(--gem-sys-color--on-surface, inherit) !important;',
+                    '  font-family: inherit !important;',
+                    '  font-size: 14px !important;',
+                    '  font-weight: 500 !important;',
+                    '  line-height: 1 !important;',
+                    '  flex-shrink: 0 !important;',
+                    '}',
                     '#gemini-plus-open-browser-btn.gp-rail-compact {',
                     '  min-width: 0 !important;',
-                    '  width: 44px !important;',
-                    '  padding-left: 0 !important;',
-                    '  padding-right: 0 !important;',
+                    '  width: 32px !important;',
+                    '  height: 32px !important;',
+                    '  min-height: 32px !important;',
+                    '  padding: 0 !important;',
+                    '  margin: 0 auto !important;',
+                    '  align-self: center !important;',
+                    '  border: none !important;',
+                    '  outline: none !important;',
+                    '  border-radius: 50% !important;',
+                    '  background: transparent !important;',
+                    '  display: inline-flex !important;',
+                    '  align-items: center !important;',
                     '  justify-content: center !important;',
+                    '  flex-shrink: 0 !important;',
+                    '}',
+                    '#gemini-plus-open-browser-btn.gp-rail-compact:active {',
+                    '  background-color: rgba(128, 128, 128, 0.20) !important;',
                     '}',
                     '#gemini-plus-open-browser-btn.gp-rail-compact .gp-open-browser-label {',
                     '  display: none !important;',
                     '}',
                     '#gemini-plus-open-browser-btn.gp-rail-compact .gem-button-icon-container {',
-                    '  margin-right: 0 !important;',
+                    '  margin: 0 !important;',
+                    '}',
+                    '.mavatar-footer-row.collapsed {',
+                    '  height: auto !important;',
+                    '  min-height: 40px !important;',
+                    '  flex-direction: column !important;',
+                    '  align-items: center !important;',
+                    '  justify-content: center !important;',
+                    '  gap: 6px !important;',
                     '}'
                 ].join('\n');
                 (document.head || document.documentElement).appendChild(style);
@@ -648,13 +875,25 @@ internal object GeminiWebScripts {
             }
 
             function isPageLightTheme() {
-                var el = document.querySelector('chat-app') || document.body || document.documentElement;
-                if (!el) return false;
-                var bg = window.getComputedStyle(el).backgroundColor || '';
-                var m = bg.match(/rgba?\(\s*(\d+)\s*,\s*(\d+)\s*,\s*(\d+)/i);
-                if (!m) return false;
-                var lum = (0.299 * parseInt(m[1], 10) + 0.587 * parseInt(m[2], 10) + 0.114 * parseInt(m[3], 10)) / 255;
-                return lum > 0.55;
+                var candidates = [
+                    document.querySelector('chat-app'),
+                    document.body,
+                    document.documentElement
+                ];
+                for (var i = 0; i < candidates.length; i++) {
+                    var el = candidates[i];
+                    if (!el) continue;
+                    var bg = window.getComputedStyle(el).backgroundColor || '';
+                    var m = bg.match(/rgba?\(\s*(\d+)\s*,\s*(\d+)\s*,\s*(\d+)(?:\s*,\s*([0-9.]+))?\s*\)/i);
+                    if (!m) continue;
+                    var alpha = m[4] !== undefined ? parseFloat(m[4]) : 1;
+                    if (isNaN(alpha) || alpha < 0.05) continue;
+                    var lum = (0.299 * parseInt(m[1], 10) + 0.587 * parseInt(m[2], 10) + 0.114 * parseInt(m[3], 10)) / 255;
+                    return lum > 0.55;
+                }
+                if (document.body && /dark[-_ ]theme/i.test(document.body.className)) return false;
+                if (document.body && /light[-_ ]theme/i.test(document.body.className)) return true;
+                return !(window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches);
             }
 
             function isTransparentColor(colorStr) {
@@ -663,36 +902,65 @@ internal object GeminiWebScripts {
                 return !!(m && parseFloat(m[1]) < 0.15);
             }
 
-            // 1. Sidebar Refresh button next to the Search icon
-            function findSidebarSearchButton() {
+            function findActiveNavRoot() {
                 var navRoots = document.querySelectorAll(
-                    'bard-sidenav, mat-sidenav, side-navigation-content, [role="navigation"], nav, .sidenav-with-history-container'
+                    'side-navigation-content, bard-sidenav, mat-sidenav, .sidenav-with-history-container'
                 );
+                var fallback = null;
                 for (var r = 0; r < navRoots.length; r++) {
                     var root = navRoots[r];
+                    if (!root || !root.isConnected) continue;
+                    var cs = window.getComputedStyle(root);
+                    if (cs.display === 'none') continue;
+                    var rect = root.getBoundingClientRect();
+                    if (rect.width > 0 && rect.height > 0 && cs.visibility !== 'hidden') {
+                        return root;
+                    }
+                    if (!fallback && rect.width > 0) {
+                        fallback = root;
+                    }
+                }
+                return fallback;
+            }
+
+            // 1. Sidebar Refresh button next to the Search icon (or Close icon when signed out)
+            function findSidebarHeaderAnchor(activeNav) {
+                var roots = activeNav ? [activeNav] : document.querySelectorAll(
+                    'bard-sidenav, mat-sidenav, side-navigation-content, [role="navigation"], nav, .sidenav-with-history-container'
+                );
+                for (var r = 0; r < roots.length; r++) {
+                    var root = roots[r];
                     var direct = root.querySelector(
                         'button[data-test-id*="search"], a[data-test-id*="search"], button[aria-label*="Search" i], [role="button"][aria-label*="Search" i]'
                     );
-                    if (direct) return direct;
+                    if (direct && window.getComputedStyle(direct).display !== 'none') {
+                        return { el: direct, isSearch: true };
+                    }
 
                     var buttons = root.querySelectorAll('button, [role="button"]');
                     for (var i = 0; i < buttons.length; i++) {
                         var b = buttons[i];
+                        if (b.id === 'gemini-plus-refresh-btn' || b.id === 'gemini-plus-open-browser-btn') continue;
                         var rect = b.getBoundingClientRect();
-                        if (rect.top > 160) continue;
+                        if (rect.top > 160 || rect.width <= 0) continue;
                         var iconText = (b.innerText || '').trim().toLowerCase();
                         var label = (b.getAttribute('aria-label') || '').toLowerCase();
                         if (iconText === 'search' || label.indexOf('search') !== -1) {
-                            return b;
+                            return { el: b, isSearch: true };
                         }
                     }
                 }
-                // Broad fallback: visible top-row search button anywhere in top 140px
-                var allButtons = document.querySelectorAll('button[aria-label*="Search" i], button[data-test-id*="search"]');
-                for (var j = 0; j < allButtons.length; j++) {
-                    var rect2 = allButtons[j].getBoundingClientRect();
-                    if (rect2.width > 0 && rect2.height > 0 && rect2.top >= 0 && rect2.top < 140) {
-                        return allButtons[j];
+                // Fallback for signed-out or searchless expanded sidebar: place next to Close sidebar
+                for (var r2 = 0; r2 < roots.length; r2++) {
+                    var closeBtns = roots[r2].querySelectorAll(
+                        'button[aria-label*="Close sidebar" i], button[aria-label*="Close" i], [data-test-id*="close"]'
+                    );
+                    for (var k = 0; k < closeBtns.length; k++) {
+                        var cb = closeBtns[k];
+                        var cRect = cb.getBoundingClientRect();
+                        if (cRect.width > 0 && cRect.height > 0 && cRect.top >= 0 && cRect.top < 140) {
+                            return { el: cb, isSearch: false };
+                        }
                     }
                 }
                 return null;
@@ -704,76 +972,89 @@ internal object GeminiWebScripts {
                 }
             }
 
-            function syncRefreshButtonLayout(btn, searchBtn, parent) {
-                var navRoot = searchBtn.closest(
+            function syncRefreshButtonLayout(btn, anchorEl, isSearchAnchor, parent, activeNav) {
+                var navRoot = activeNav || anchorEl.closest(
                     'bard-sidenav, mat-sidenav, side-navigation-content, [role="navigation"], nav, .sidenav-with-history-container'
                 );
                 var navWidth = navRoot ? navRoot.getBoundingClientRect().width : window.innerWidth;
-                var searchRect = searchBtn.getBoundingClientRect();
-                if ((navRoot && navWidth > 0 && navWidth < 180) || searchRect.width <= 0) {
+                var container = navRoot ? (navRoot.querySelector('.sidenav-with-history-container') || navRoot) : null;
+                var isCollapsedClass = !!(
+                    (navRoot && navRoot.classList && navRoot.classList.contains('collapsed')) ||
+                    (container && container.classList && container.classList.contains('collapsed'))
+                );
+                var anchorRect = anchorEl.getBoundingClientRect();
+                if (isCollapsedClass || (navRoot && navWidth > 0 && navWidth < 180) || anchorRect.width <= 0) {
                     btn.style.setProperty('display', 'none', 'important');
-                    setStyleIfChanged(searchBtn, 'width', '');
-                    setStyleIfChanged(searchBtn, 'minWidth', '');
-                    setStyleIfChanged(searchBtn, 'padding', '');
-                    setStyleIfChanged(searchBtn, 'marginLeft', '');
-                    setStyleIfChanged(searchBtn, 'marginRight', '');
+                    setStyleIfChanged(anchorEl, 'width', '');
+                    setStyleIfChanged(anchorEl, 'minWidth', '');
+                    setStyleIfChanged(anchorEl, 'padding', '');
+                    setStyleIfChanged(anchorEl, 'marginLeft', '');
+                    setStyleIfChanged(anchorEl, 'marginRight', '');
                     return;
                 }
                 btn.style.removeProperty('display');
 
-                var searchCs = window.getComputedStyle(searchBtn);
-                var iconEl = searchBtn.querySelector('mat-icon') || searchBtn.querySelector('svg') || searchBtn;
+                var anchorCs = window.getComputedStyle(anchorEl);
+                var iconEl = anchorEl.querySelector('mat-icon') || anchorEl.querySelector('svg') || anchorEl;
                 var iconColor = window.getComputedStyle(iconEl).color;
                 if (isTransparentColor(iconColor)) {
                     iconColor = isPageLightTheme() ? '#444746' : '#E3E3E3';
                 }
-                var rawH = Math.round(searchRect.height) || parseFloat(searchCs.height) || 48;
-                var btnH = Math.max(rawH, 40);
+                var rawH = Math.round(anchorRect.height) || parseFloat(anchorCs.height) || 40;
+                var btnH = Math.max(rawH, 36);
 
                 setStyleIfChanged(btn, 'color', iconColor);
                 setStyleIfChanged(btn, 'width', '38px');
                 setStyleIfChanged(btn, 'height', btnH + 'px');
                 setStyleIfChanged(btn, 'minWidth', '38px');
-                setStyleIfChanged(btn, 'marginTop', searchCs.marginTop);
-                setStyleIfChanged(btn, 'marginBottom', searchCs.marginBottom);
+                setStyleIfChanged(btn, 'marginTop', anchorCs.marginTop);
+                setStyleIfChanged(btn, 'marginBottom', anchorCs.marginBottom);
                 setStyleIfChanged(btn, 'alignSelf', 'center');
                 setStyleIfChanged(btn, 'verticalAlign', 'middle');
-                setStyleIfChanged(btn, 'marginRight', '8px');
+                setStyleIfChanged(btn, 'marginRight', '6px');
 
-                // Keep all 3 sidebar header icons (Refresh, Search, Close X) comfortably
-                // inside the expanded sidebar header with Search centered between Refresh and X.
-                setStyleIfChanged(searchBtn, 'width', '38px');
-                setStyleIfChanged(searchBtn, 'minWidth', '38px');
-                setStyleIfChanged(searchBtn, 'padding', '0px');
-                setStyleIfChanged(searchBtn, 'marginLeft', '0px');
-                setStyleIfChanged(searchBtn, 'marginRight', '0px');
+                if (isSearchAnchor) {
+                    setStyleIfChanged(anchorEl, 'width', '38px');
+                    setStyleIfChanged(anchorEl, 'minWidth', '38px');
+                    setStyleIfChanged(anchorEl, 'padding', '0px');
+                    setStyleIfChanged(anchorEl, 'marginLeft', '0px');
+                    setStyleIfChanged(anchorEl, 'marginRight', '0px');
 
-                var closeBtn = parent.querySelector('button[aria-label*="Close" i], [data-test-id*="close"]');
-                if (!closeBtn && parent.parentElement) {
-                    closeBtn = parent.parentElement.querySelector('button[aria-label*="Close" i], [data-test-id*="close"]');
-                }
-                if (closeBtn) {
-                    var cRectCheck = closeBtn.getBoundingClientRect();
-                    if (cRectCheck.width > 0 && cRectCheck.height > 0) {
-                        setStyleIfChanged(closeBtn, 'width', '38px');
-                        setStyleIfChanged(closeBtn, 'minWidth', '38px');
-                        setStyleIfChanged(closeBtn, 'padding', '0px');
-                        setStyleIfChanged(closeBtn, 'marginRight', '0px');
-                        var sRectNow = searchBtn.getBoundingClientRect();
-                        var cRectNow = closeBtn.getBoundingClientRect();
-                        if (sRectNow.width > 0 && cRectNow.width > 0) {
-                            var appliedLeft = parseFloat(closeBtn.style.marginLeft || '0') || 0;
-                            var naturalGap = (cRectNow.left - sRectNow.right) - appliedLeft;
-                            setStyleIfChanged(closeBtn, 'marginLeft', Math.round(8 - naturalGap) + 'px');
+                    var closeBtn = parent.querySelector('button[aria-label*="Close" i], [data-test-id*="close"]');
+                    if (!closeBtn && parent.parentElement) {
+                        closeBtn = parent.parentElement.querySelector('button[aria-label*="Close" i], [data-test-id*="close"]');
+                    }
+                    if (closeBtn) {
+                        var cRectCheck = closeBtn.getBoundingClientRect();
+                        if (cRectCheck.width > 0 && cRectCheck.height > 0) {
+                            setStyleIfChanged(closeBtn, 'width', '38px');
+                            setStyleIfChanged(closeBtn, 'minWidth', '38px');
+                            setStyleIfChanged(closeBtn, 'padding', '0px');
+                            setStyleIfChanged(closeBtn, 'marginRight', '0px');
+                            var sRectNow = anchorEl.getBoundingClientRect();
+                            var cRectNow = closeBtn.getBoundingClientRect();
+                            if (sRectNow.width > 0 && cRectNow.width > 0) {
+                                var appliedLeft = parseFloat(closeBtn.style.marginLeft || '0') || 0;
+                                var naturalGap = (cRectNow.left - sRectNow.right) - appliedLeft;
+                                setStyleIfChanged(closeBtn, 'marginLeft', Math.round(8 - naturalGap) + 'px');
+                            } else {
+                                setStyleIfChanged(closeBtn, 'marginLeft', '0px');
+                            }
                         } else {
-                            setStyleIfChanged(closeBtn, 'marginLeft', '0px');
+                            setStyleIfChanged(closeBtn, 'width', '');
+                            setStyleIfChanged(closeBtn, 'minWidth', '');
+                            setStyleIfChanged(closeBtn, 'padding', '');
+                            setStyleIfChanged(closeBtn, 'marginLeft', '');
+                            setStyleIfChanged(closeBtn, 'marginRight', '');
                         }
-                    } else {
-                        setStyleIfChanged(closeBtn, 'width', '');
-                        setStyleIfChanged(closeBtn, 'minWidth', '');
-                        setStyleIfChanged(closeBtn, 'padding', '');
-                        setStyleIfChanged(closeBtn, 'marginLeft', '');
-                        setStyleIfChanged(closeBtn, 'marginRight', '');
+                    }
+                } else {
+                    // Ensure desktop header button wrapper expands cleanly for [Refresh, Close]
+                    var headerWrap = parent.closest('.sidenav-header-buttons') || parent;
+                    if (headerWrap) {
+                        setStyleIfChanged(headerWrap, 'width', 'auto');
+                        setStyleIfChanged(headerWrap, 'display', 'inline-flex');
+                        setStyleIfChanged(headerWrap, 'alignItems', 'center');
                     }
                 }
 
@@ -801,16 +1082,21 @@ internal object GeminiWebScripts {
             }
 
             function ensureRefreshButton() {
-                var searchBtn = findSidebarSearchButton();
-                if (!searchBtn || !searchBtn.parentElement) return;
-                var parent = searchBtn.parentElement;
-
+                var activeNav = findActiveNavRoot();
+                var anchor = findSidebarHeaderAnchor(activeNav);
                 var existing = document.getElementById('gemini-plus-refresh-btn');
+                if (!anchor || !anchor.el || !anchor.el.parentElement) {
+                    if (existing) existing.style.setProperty('display', 'none', 'important');
+                    return;
+                }
+                var anchorEl = anchor.el;
+                var parent = anchorEl.parentElement;
+
                 if (existing) {
-                    if (existing.parentElement !== parent) {
-                        parent.insertBefore(existing, searchBtn);
+                    if (existing.parentElement !== parent || existing.nextElementSibling !== anchorEl) {
+                        parent.insertBefore(existing, anchorEl);
                     }
-                    syncRefreshButtonLayout(existing, searchBtn, parent);
+                    syncRefreshButtonLayout(existing, anchorEl, anchor.isSearch, parent, activeNav);
                     return;
                 }
 
@@ -856,14 +1142,14 @@ internal object GeminiWebScripts {
                     }, 180);
                 });
 
-                parent.insertBefore(btn, searchBtn);
-                syncRefreshButtonLayout(btn, searchBtn, parent);
+                parent.insertBefore(btn, anchorEl);
+                syncRefreshButtonLayout(btn, anchorEl, anchor.isSearch, parent, activeNav);
             }
 
-            // 2. Slim non-bold "PLUS" joined directly to the "Gemini" title in the sidebar only ("GeminiPLUS")
+            // 2. Slim non-bold "PLUS" joined directly to the "Gemini" title in the sidebar & pill header ("GeminiPLUS")
             function ensureGeminiPlusTitle() {
                 var navRoots = document.querySelectorAll(
-                    'bard-sidenav, mat-sidenav, side-navigation-content, .sidenav-with-history-container, [role="navigation"]'
+                    'bard-sidenav, mat-sidenav, side-navigation-content, .sidenav-with-history-container, [role="navigation"], .side-nav-menu-button, .side-nav-sparkle-button'
                 );
                 for (var r = 0; r < navRoots.length; r++) {
                     var candidates = navRoots[r].querySelectorAll('.gemini-sidenav-text, a span, span, div, h1');
@@ -871,6 +1157,7 @@ internal object GeminiWebScripts {
                         var el = candidates[i];
                         if (el.querySelector('.gemini-plus-wordmark-badge')) continue;
                         if (el.classList.contains('gemini-plus-wordmark-badge')) continue;
+                        if (el.closest('message-content, model-response, user-query, [role="dialog"], mat-menu-panel')) continue;
 
                         var hasElementChildWithGemini = false;
                         for (var c = 0; c < el.children.length; c++) {
@@ -1147,7 +1434,8 @@ internal object GeminiWebScripts {
                 }
             }
 
-            // 4. Replace the side drawer "Get App" button with "Open Browser?" + open_in_browser icon
+            // 4. Replace side drawer "Get App" button with "Open Browser?" and ensure it stays
+            // mounted across fold/unfold, collapsed rail, expanded drawer, signed-in, and signed-out states.
             function isSideGetAppHref(href) {
                 if (!href) return false;
                 var h = href.toLowerCase();
@@ -1159,29 +1447,43 @@ internal object GeminiWebScripts {
                     (h.indexOf('intent://') === 0 && (h.indexOf('com.google.android.apps.bard') !== -1 || h.indexOf('com.android.vending') !== -1));
             }
 
-            function findSidebarGetAppButton() {
-                var navRoots = document.querySelectorAll(
-                    'bard-sidenav, mat-sidenav, side-navigation-content, .sidenav-with-history-container'
-                );
-                for (var r = 0; r < navRoots.length; r++) {
-                    var controls = navRoots[r].querySelectorAll('button, a, [role="button"]');
-                    for (var i = 0; i < controls.length; i++) {
-                        var el = controls[i];
-                        if (el.id === 'gemini-plus-open-browser-btn' || el.id === 'gemini-plus-refresh-btn') continue;
-                        if (el.closest('.conversation, [data-test-id*="conversation"], .conversations-list-container, a[href*="/app/"]')) continue;
+            function findSidebarGetAppButton(activeNav) {
+                if (!activeNav) return null;
+                var controls = activeNav.querySelectorAll('button, a, [role="button"]');
+                for (var i = 0; i < controls.length; i++) {
+                    var el = controls[i];
+                    if (el.id === 'gemini-plus-open-browser-btn' || el.id === 'gemini-plus-refresh-btn') continue;
+                    if (el.closest('.conversation, [data-test-id*="conversation"], .conversations-list-container, a[href*="/app/"]')) continue;
+                    var parentCs = el.parentElement ? window.getComputedStyle(el.parentElement) : null;
+                    if (parentCs && parentCs.display === 'none') continue;
 
-                        if (el.getAttribute('data-gp-replaced-get-app') === '1') {
-                            return el;
-                        }
+                    if (el.getAttribute('data-gp-replaced-get-app') === '1') {
+                        return el;
+                    }
 
-                        var label = (el.innerText || el.getAttribute('aria-label') || '').replace(/\s+/g, ' ').trim();
-                        var href = el.getAttribute('href') || '';
-                        if (/^(get|download|open in)\s+(the\s+)?(gemini\s+)?app$/i.test(label) || isSideGetAppHref(href)) {
-                            return el;
-                        }
+                    var label = (el.innerText || el.getAttribute('aria-label') || '').replace(/\s+/g, ' ').trim();
+                    var href = el.getAttribute('href') || '';
+                    if (/^(get|download|open in)\s+(the\s+)?(gemini\s+)?app$/i.test(label) || isSideGetAppHref(href)) {
+                        return el;
                     }
                 }
                 return null;
+            }
+
+            function findFallbackFooterHost(activeNav) {
+                var hostSelectors = [
+                    'sidenav-mavatar-footer',
+                    '.desktop-controls',
+                    '.mavatar-signed-out-buttons',
+                    '.overflow-container'
+                ];
+                for (var i = 0; i < hostSelectors.length; i++) {
+                    var host = activeNav.querySelector(hostSelectors[i]);
+                    if (host && window.getComputedStyle(host).display !== 'none') {
+                        return { el: host, stackColumn: hostSelectors[i] === 'sidenav-mavatar-footer' };
+                    }
+                }
+                return { el: activeNav, stackColumn: false };
             }
 
             function getNgContentAttr(el) {
@@ -1193,53 +1495,30 @@ internal object GeminiWebScripts {
                 return null;
             }
 
-            function syncOpenBrowserLayout(btn, getAppBtn) {
-                var navRoot = (btn || getAppBtn).closest(
-                    'bard-sidenav, mat-sidenav, side-navigation-content, .sidenav-with-history-container'
-                );
-                var navWidth = navRoot ? navRoot.getBoundingClientRect().width : window.innerWidth;
-                if (navRoot && navWidth > 0 && navWidth < 160) {
-                    btn.classList.add('gp-rail-compact');
-                } else {
-                    btn.classList.remove('gp-rail-compact');
-                }
-            }
-
-            function ensureOpenBrowserButton() {
-                var getAppBtn = findSidebarGetAppButton();
-                if (!getAppBtn || !getAppBtn.parentElement) return;
-
-                getAppBtn.setAttribute('data-gp-replaced-get-app', '1');
-                getAppBtn.classList.add('gemini-plus-hidden');
-
-                var parent = getAppBtn.parentElement;
-                var existing = document.getElementById('gemini-plus-open-browser-btn');
-                if (existing) {
-                    if (existing.parentElement !== parent || existing.nextElementSibling !== getAppBtn) {
-                        parent.insertBefore(existing, getAppBtn);
-                    }
-                    syncOpenBrowserLayout(existing, getAppBtn);
-                    return;
-                }
-
+            function buildOpenBrowserButtonElement(sourceBtn, standaloneMode) {
                 var btn = document.createElement('button');
                 btn.id = 'gemini-plus-open-browser-btn';
                 btn.type = 'button';
                 btn.setAttribute('aria-label', 'Open Browser?');
                 btn.title = 'Open Browser?';
 
-                var ngAttr = getNgContentAttr(getAppBtn);
+                var ngAttr = sourceBtn ? getNgContentAttr(sourceBtn) : null;
                 if (ngAttr) btn.setAttribute(ngAttr, '');
 
-                var rawClasses = (getAppBtn.className || '').split(/\s+/);
                 var copiedClasses = [];
-                for (var c = 0; c < rawClasses.length; c++) {
-                    var cls = rawClasses[c];
-                    if (!cls) continue;
-                    if (cls === 'gemini-plus-hidden' || cls === 'ng-star-inserted' || cls.indexOf('mat-badge') === 0) {
-                        continue;
+                if (sourceBtn) {
+                    var rawClasses = (sourceBtn.className || '').split(/\s+/);
+                    for (var c = 0; c < rawClasses.length; c++) {
+                        var cls = rawClasses[c];
+                        if (!cls) continue;
+                        if (cls === 'gemini-plus-hidden' || cls === 'ng-star-inserted' || cls.indexOf('mat-badge') === 0) {
+                            continue;
+                        }
+                        copiedClasses.push(cls);
                     }
-                    copiedClasses.push(cls);
+                }
+                if (standaloneMode) {
+                    copiedClasses.push('gp-open-browser-standalone');
                 }
                 if (copiedClasses.length > 0) {
                     btn.className = copiedClasses.join(' ');
@@ -1312,8 +1591,92 @@ internal object GeminiWebScripts {
                     }
                 });
 
-                parent.insertBefore(btn, getAppBtn);
-                syncOpenBrowserLayout(btn, getAppBtn);
+                return btn;
+            }
+
+            function syncOpenBrowserLayout(btn, activeNav, standaloneMode) {
+                var navRoot = activeNav || btn.closest(
+                    'side-navigation-content, bard-sidenav, mat-sidenav, .sidenav-with-history-container'
+                );
+                var navWidth = navRoot ? navRoot.getBoundingClientRect().width : window.innerWidth;
+                var container = navRoot ? (navRoot.querySelector('.sidenav-with-history-container') || navRoot) : null;
+                var footerRow = navRoot ? navRoot.querySelector('.mavatar-footer-row') : null;
+                var isCollapsedClass = !!(
+                    (navRoot && navRoot.classList && navRoot.classList.contains('collapsed')) ||
+                    (container && container.classList && container.classList.contains('collapsed')) ||
+                    (footerRow && footerRow.classList && footerRow.classList.contains('collapsed'))
+                );
+                var isCompactRail = isCollapsedClass || !!(navRoot && navWidth > 0 && navWidth < 160);
+                if (standaloneMode) {
+                    btn.classList.add('gp-open-browser-standalone');
+                } else {
+                    btn.classList.remove('gp-open-browser-standalone');
+                }
+                if (isCompactRail) {
+                    btn.classList.add('gp-rail-compact');
+                    var iconRef = navRoot.querySelector('button[aria-label*="Settings" i], button[aria-label*="Sign in" i]');
+                    var iconColor = iconRef ? window.getComputedStyle(iconRef).color : '';
+                    if (!iconColor || isTransparentColor(iconColor)) {
+                        iconColor = isPageLightTheme() ? '#444746' : '#E3E3E3';
+                    }
+                    setStyleIfChanged(btn, 'color', iconColor);
+                } else {
+                    btn.classList.remove('gp-rail-compact');
+                    setStyleIfChanged(btn, 'color', '');
+                }
+            }
+
+            function clearFooterStackClasses() {
+                var stacked = document.querySelectorAll('.gp-footer-stack');
+                for (var i = 0; i < stacked.length; i++) {
+                    stacked[i].classList.remove('gp-footer-stack');
+                }
+            }
+
+            function ensureOpenBrowserButton() {
+                var activeNav = findActiveNavRoot();
+                if (!activeNav) return;
+
+                var allBtns = document.querySelectorAll('#gemini-plus-open-browser-btn');
+                for (var d = 1; d < allBtns.length; d++) {
+                    if (allBtns[d].parentNode) allBtns[d].parentNode.removeChild(allBtns[d]);
+                }
+                var existing = document.getElementById('gemini-plus-open-browser-btn');
+
+                var getAppBtn = findSidebarGetAppButton(activeNav);
+                if (getAppBtn && getAppBtn.parentElement) {
+                    clearFooterStackClasses();
+                    getAppBtn.setAttribute('data-gp-replaced-get-app', '1');
+                    getAppBtn.classList.add('gemini-plus-hidden');
+
+                    var parent = getAppBtn.parentElement;
+                    var btn = existing || buildOpenBrowserButtonElement(getAppBtn, false);
+                    if (btn.classList.contains('gp-open-browser-standalone')) {
+                        var rebuilt = buildOpenBrowserButtonElement(getAppBtn, false);
+                        if (btn.parentNode) btn.parentNode.replaceChild(rebuilt, btn);
+                        btn = rebuilt;
+                    }
+                    if (btn.parentElement !== parent || btn.nextElementSibling !== getAppBtn) {
+                        parent.insertBefore(btn, getAppBtn);
+                    }
+                    syncOpenBrowserLayout(btn, activeNav, false);
+                    return;
+                }
+
+                // Fallback when Angular omits Get App (unfolded collapsed rail or signed-in tablet/desktop drawer)
+                var footerTarget = findFallbackFooterHost(activeNav);
+                if (!footerTarget || !footerTarget.el) return;
+                var host = footerTarget.el;
+                if (footerTarget.stackColumn) {
+                    host.classList.add('gp-footer-stack');
+                } else {
+                    clearFooterStackClasses();
+                }
+                var fallbackBtn = existing || buildOpenBrowserButtonElement(null, true);
+                if (fallbackBtn.parentElement !== host) {
+                    host.appendChild(fallbackBtn);
+                }
+                syncOpenBrowserLayout(fallbackBtn, activeNav, true);
             }
 
             function runAllEnhancements() {
@@ -1370,8 +1733,15 @@ internal object GeminiWebScripts {
                 setTimeout(runAllEnhancements, 300);
                 setTimeout(runAllEnhancements, 700);
             }, true);
-            window.addEventListener('popstate', scheduleEnhancements);
-            window.addEventListener('resize', scheduleEnhancements);
+            window.addEventListener('popstate', function() {
+                runAllEnhancements();
+                scheduleEnhancements();
+            });
+            window.addEventListener('resize', function() {
+                runAllEnhancements();
+                scheduleEnhancements();
+                setTimeout(runAllEnhancements, 400);
+            });
             window.addEventListener('transitionend', scheduleEnhancements, true);
 
             runAllEnhancements();
